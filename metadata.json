@@ -1,0 +1,6 @@
+{
+  "name": "NurAlQuran 3D Live",
+  "description": "A serene, tactile 3D live Quran Tilawat and Tajweed classroom connecting Ustad and students with an interactive digital Mushaf and real-time recitation queue.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

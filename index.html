@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NurAlQuran 3D Live — Interactive Tilawat Classroom</title>
+    <meta name="description" content="A serene, tactile 3D live Quran Tilawat and Tajweed classroom connecting Ustad and students with an interactive digital Mushaf and real-time recitation queue." />
+    <meta property="og:title" content="NurAlQuran 3D Live — Interactive Tilawat Classroom" />
+    <meta property="og:description" content="Live Quran Tilawat classroom with 3D digital Mushaf, Tajweed color-coding, and real-time recitation queue." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Scheherazade+New:wght@400;600;700&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        if (localStorage.getItem('nuralquran_theme_v1') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="bg-[#F3F6F4] dark:bg-[#050E0B] text-slate-900 dark:text-slate-100 antialiased selection:bg-emerald-900/15 dark:selection:bg-emerald-400/25 selection:text-emerald-950 dark:selection:text-emerald-100 transition-colors duration-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
