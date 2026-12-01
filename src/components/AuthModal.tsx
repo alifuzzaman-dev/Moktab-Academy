@@ -30,6 +30,7 @@ interface AuthModalProps {
     enrollment: PaymentEnrollmentRequest,
     enrolledImmediately: boolean
   ) => void;
+  onFreePreviewSignup: (account: AuthUserAccount) => void;
   onSignOut: () => void;
 }
 
@@ -48,9 +49,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onLoginSuccess,
   onSignupSubmitted,
+  onFreePreviewSignup,
   onSignOut,
 }) => {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
+  const [signupPlan, setSignupPlan] = useState<'free-preview' | 'paid'>('free-preview');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -109,6 +112,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         badgeClass: 'bg-emerald-900 text-white border-emerald-900',
       });
     }
+    if (courseConfig.singlePaymentMethodOnly && courseConfig.primaryPaymentMethod) {
+      const locked = list.filter((m) => m.id === courseConfig.primaryPaymentMethod);
+      if (locked.length > 0) return locked;
+    }
     return list;
   }, [courseConfig]);
 
@@ -121,6 +128,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [pendingReceipt, setPendingReceipt] =
     useState<PaymentEnrollmentRequest | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      enabledMethods.length > 0 &&
+      !enabledMethods.some((m) => m.id === paymentMethod)
+    ) {
+      setPaymentMethod(enabledMethods[0].id);
+    }
+  }, [enabledMethods, paymentMethod]);
 
   useEffect(() => {
     if (open) {
@@ -191,7 +207,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    if (courseConfig.requirePaymentToJoin) {
+    if (signupPlan === 'paid' && courseConfig.requirePaymentToJoin) {
       if (!activeMethodMeta) {
         setErrorMsg('No payment method is currently active. Contact Admin.');
         return;
@@ -210,6 +226,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setSubmitting(true);
     try {
+      if (signupPlan === 'free-preview') {
+        const res = await fetch('/api/students/preview-signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            email: email.trim().toLowerCase(),
+            region,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          account?: AuthUserAccount;
+          error?: string;
+        };
+
+        if (!res.ok || !data.account) {
+          setErrorMsg(data.error || 'Unable to create free preview account.');
+          setSubmitting(false);
+          return;
+        }
+
+        onFreePreviewSignup(data.account);
+        setFullName('');
+        setEmail('');
+        setPassword('');
+        onClose();
+        return;
+      }
+
       const currency = activeMethodMeta?.currency ?? 'BDT';
       const res = await fetch('/api/payments/submit', {
         method: 'POST',
@@ -388,6 +434,60 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           ) : mode === 'signup' ? (
             <form onSubmit={handleSignupSubmit} className="flex flex-col gap-4">
+              {/* Enrollment Plan Selector: Free Preview (No Payment) vs Full Paid Enrollment */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSignupPlan('free-preview');
+                    setErrorMsg(null);
+                  }}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    signupPlan === 'free-preview'
+                      ? 'bg-emerald-900 dark:bg-emerald-700 text-white border-emerald-900 dark:border-emerald-400 shadow-sm'
+                      : 'bg-white dark:bg-[#0D211B] text-slate-800 dark:text-slate-200 border-slate-200 dark:border-emerald-400/20'
+                  }`}
+                >
+                  <p className="text-xs font-bold">
+                    Free Preview Sign Up (No Payment)
+                  </p>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      signupPlan === 'free-preview'
+                        ? 'text-emerald-100'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Watch selected Ustad videos immediately in Student Dashboard
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSignupPlan('paid');
+                    setErrorMsg(null);
+                  }}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    signupPlan === 'paid'
+                      ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                      : 'bg-white dark:bg-[#0D211B] text-slate-800 dark:text-slate-200 border-slate-200 dark:border-emerald-400/20'
+                  }`}
+                >
+                  <p className="text-xs font-bold">
+                    Full Course Enrollment (৳{courseConfig.priceBdt} / ${courseConfig.priceUsd})
+                  </p>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      signupPlan === 'paid'
+                        ? 'text-amber-50'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Full classroom queue, live Mushaf turns &amp; all course videos
+                  </p>
+                </button>
+              </div>
+
               {/* Personal Info */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -457,8 +557,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <RegionMapPicker value={region} onChange={setRegion} />
               </div>
 
-              {/* Course Price & Payment Checkout (bKash / Nagad / Rocket / Bank) */}
-              {courseConfig.requirePaymentToJoin && (
+              {/* Course Price & Payment Checkout (Shown only when Paid Enrollment selected) */}
+              {signupPlan === 'paid' && courseConfig.requirePaymentToJoin && (
                 <div className="rounded-2xl p-4 bg-[#F6F9F7] dark:bg-[#081511] border border-emerald-950/15 dark:border-emerald-400/20 flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -467,7 +567,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         Course Payment Required to Enroll
                       </span>
                       <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                        {courseConfig.courseTitle} · {courseConfig.billingCycle}
+                        {courseConfig.courseTitle} ·{' '}
+                        {courseConfig.billingCycle === 'Monthly'
+                          ? 'Monthly (30-Day Cycle)'
+                          : 'Full Course (One-Time)'}
+                        {courseConfig.singlePaymentMethodOnly && activeMethodMeta
+                          ? ` · Single Method: ${activeMethodMeta.label}`
+                          : ''}
                       </p>
                     </div>
                     <div className="text-right">
@@ -481,7 +587,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
 
                   {/* Payment Method Selector */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div
+                    className={`grid gap-2 ${
+                      enabledMethods.length === 1
+                        ? 'grid-cols-1'
+                        : 'grid-cols-2 sm:grid-cols-4'
+                    }`}
+                  >
                     {enabledMethods.map((m) => {
                       const active = activeMethodMeta?.id === m.id;
                       return (
@@ -566,15 +678,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={joinQueueImmediately}
-                  onChange={(e) => setJoinQueueImmediately(e.target.checked)}
-                  className="rounded border-slate-300 dark:border-emerald-400/30 text-emerald-700 focus:ring-emerald-600"
-                />
-                <span>Join the live Recitation Serial upon enrollment</span>
-              </label>
+              {signupPlan === 'paid' && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={joinQueueImmediately}
+                    onChange={(e) => setJoinQueueImmediately(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-emerald-400/30 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span>Join the live Recitation Serial upon enrollment</span>
+                </label>
+              )}
 
               <button
                 type="submit"
@@ -585,6 +699,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <span>
                   {submitting
                     ? 'Submitting...'
+                    : signupPlan === 'free-preview'
+                    ? 'Sign Up Free & Watch Selected Videos'
                     : courseConfig.requirePaymentToJoin
                     ? 'Submit Payment & Request Enrollment'
                     : 'Create Account & Enter Classroom'}

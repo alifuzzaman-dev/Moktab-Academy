@@ -42,6 +42,10 @@ export interface StudentParticipant {
   targetAyahEnd: number;
   location: string;
   hasHandRaised: boolean;
+  lastPaymentDate?: string; // ISO YYYY-MM-DD
+  paymentPlan?: 'Monthly' | 'Full Course';
+  paidMonths?: string[]; // YYYY-MM month keys
+  accessTier?: 'paid' | 'free-preview';
 }
 
 export interface UstadProfile {
@@ -94,6 +98,9 @@ export interface PublishedVideo {
   sourceType: 'recording' | 'upload';
   videoUrl?: string;
   notes?: string;
+  audienceType?: 'all' | 'paid-only' | 'selected-students' | 'free-preview';
+  targetStudentIds?: string[];
+  allowFreePreview?: boolean;
 }
 
 export interface ClassroomSettings {
@@ -101,6 +108,7 @@ export interface ClassroomSettings {
   autoMuteStudents: boolean;
   allowStudentCameras: boolean;
   announcement: string;
+  studentQuranLocked: boolean;
 }
 
 export interface StudentTilawatGoal {
@@ -126,6 +134,8 @@ export interface AuthUserAccount {
   role: RoleMode;
   region: StudentRegion;
   paymentVerified?: boolean;
+  lastPaymentDate?: string;
+  accessTier?: 'paid' | 'free-preview';
 }
 
 export type PaymentMethod = 'bkash' | 'nagad' | 'rocket' | 'card';
@@ -135,6 +145,8 @@ export interface CourseConfig {
   priceBdt: number;
   priceUsd: number;
   billingCycle: 'Monthly' | 'Full Course';
+  singlePaymentMethodOnly?: boolean;
+  primaryPaymentMethod?: PaymentMethod;
   requirePaymentToJoin: boolean;
   autoApproveVerifiedTrx: boolean;
   paymentMethods: {
@@ -164,6 +176,8 @@ export interface PaymentEnrollmentRequest {
   joinQueueImmediately: boolean;
   status: 'pending' | 'approved' | 'rejected';
   submittedAt: string;
+  paymentType?: 'enrollment' | 'renewal';
+  studentId?: string;
 }
 
 export interface AdminAuthStatus {

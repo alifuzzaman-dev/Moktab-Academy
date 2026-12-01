@@ -1,4 +1,5 @@
 import { StudentParticipant, StudentTilawatGoal, TajweedStamp, UstadProfile } from '../types/classroom';
+import { addDaysIso, getMonthKey, getTodayIso, shiftMonthKey } from '../utils/paymentStatus';
 
 export const INITIAL_USTAD: UstadProfile = {
   id: 'ustad-main',
@@ -10,6 +11,83 @@ export const INITIAL_USTAD: UstadProfile = {
   isCameraOn: true,
   isSpeaking: true,
 };
+
+const SEED_TODAY = getTodayIso();
+const CURRENT_MONTH_KEY = getMonthKey(SEED_TODAY);
+
+export interface StudentDirectoryCandidate {
+  id: string;
+  fullName: string;
+  location: string;
+  paymentBadge: 'Paid' | 'Pending Payment' | 'Free Preview';
+  accessTier: 'paid' | 'free-preview';
+}
+
+export const STUDENT_DIRECTORY_CANDIDATES: StudentDirectoryCandidate[] = [
+  {
+    id: 'dir-mahmudul',
+    fullName: 'Mahmudul Hasan',
+    location: 'Chattogram, Bangladesh',
+    paymentBadge: 'Pending Payment',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-nusrat',
+    fullName: 'Nusrat Jahan',
+    location: 'Sylhet, Bangladesh',
+    paymentBadge: 'Pending Payment',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-omar',
+    fullName: 'Omar Farooq',
+    location: 'Riyadh, Saudi Arabia',
+    paymentBadge: 'Paid',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-maryam',
+    fullName: 'Maryam Al-Mansoor',
+    location: 'Dubai, UAE',
+    paymentBadge: 'Paid',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-khadija',
+    fullName: 'Khadija Ibrahim',
+    location: 'Cairo, Egypt',
+    paymentBadge: 'Free Preview',
+    accessTier: 'free-preview',
+  },
+  {
+    id: 'dir-hamza',
+    fullName: 'Hamza Yilmaz',
+    location: 'Istanbul, Turkey',
+    paymentBadge: 'Paid',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-aisyah',
+    fullName: 'Aisyah Nurul',
+    location: 'Jakarta, Indonesia',
+    paymentBadge: 'Free Preview',
+    accessTier: 'free-preview',
+  },
+  {
+    id: 'dir-abdullah',
+    fullName: 'Abdullah Bello',
+    location: 'Lagos, Nigeria',
+    paymentBadge: 'Paid',
+    accessTier: 'paid',
+  },
+  {
+    id: 'dir-safiyyah',
+    fullName: 'Safiyyah Rahman',
+    location: 'Sydney, Australia',
+    paymentBadge: 'Paid',
+    accessTier: 'paid',
+  },
+];
 
 export const INITIAL_STUDENTS: StudentParticipant[] = [
   {
@@ -24,6 +102,14 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 3,
     location: 'London, UK',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -27),
+    paymentPlan: 'Monthly',
+    paidMonths: [
+      shiftMonthKey(CURRENT_MONTH_KEY, -3),
+      shiftMonthKey(CURRENT_MONTH_KEY, -2),
+      shiftMonthKey(CURRENT_MONTH_KEY, -1),
+    ],
+    accessTier: 'paid',
   },
   {
     id: 'student-amina',
@@ -37,6 +123,13 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 6,
     location: 'Dhaka, BD',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -36),
+    paymentPlan: 'Monthly',
+    paidMonths: [
+      shiftMonthKey(CURRENT_MONTH_KEY, -3),
+      shiftMonthKey(CURRENT_MONTH_KEY, -2),
+    ],
+    accessTier: 'paid',
   },
   {
     id: 'student-yusuf',
@@ -50,6 +143,14 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 9,
     location: 'Toronto, CA',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -12),
+    paymentPlan: 'Monthly',
+    paidMonths: [
+      shiftMonthKey(CURRENT_MONTH_KEY, -2),
+      shiftMonthKey(CURRENT_MONTH_KEY, -1),
+      CURRENT_MONTH_KEY,
+    ],
+    accessTier: 'paid',
   },
   {
     id: 'student-fatima',
@@ -63,6 +164,10 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 11,
     location: 'Kuala Lumpur, MY',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -6),
+    paymentPlan: 'Monthly',
+    paidMonths: [shiftMonthKey(CURRENT_MONTH_KEY, -1), CURRENT_MONTH_KEY],
+    accessTier: 'paid',
   },
   {
     id: 'student-bilal',
@@ -76,6 +181,10 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 13,
     location: 'Chicago, US',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -42),
+    paymentPlan: 'Monthly',
+    paidMonths: [shiftMonthKey(CURRENT_MONTH_KEY, -4), shiftMonthKey(CURRENT_MONTH_KEY, -3)],
+    accessTier: 'paid',
   },
   {
     id: 'student-zainab',
@@ -89,6 +198,10 @@ export const INITIAL_STUDENTS: StudentParticipant[] = [
     targetAyahEnd: 15,
     location: 'Birmingham, UK',
     hasHandRaised: true,
+    lastPaymentDate: addDaysIso(SEED_TODAY, -25),
+    paymentPlan: 'Monthly',
+    paidMonths: [shiftMonthKey(CURRENT_MONTH_KEY, -2), shiftMonthKey(CURRENT_MONTH_KEY, -1)],
+    accessTier: 'paid',
   },
 ];
 

@@ -54,6 +54,8 @@ import {
   UstadProfile,
   WorkspaceView,
 } from './types/classroom';
+import { getMonthKey, getTodayIso } from './utils/paymentStatus';
+import { isVideoVisibleToStudent } from './utils/videoAccess';
 
 const INITIAL_VIDEOS: PublishedVideo[] = [
   {
@@ -68,6 +70,8 @@ const INITIAL_VIDEOS: PublishedVideo[] = [
     videoUrl: '/assets/aistudio/WhatsApp_Video_2026-11-30_at_2.18.58_PM_1726d0ce.mp4',
     notes:
       'Ustad assigned Surah Al-Kawthar with calm humming cadence practice ("একটা সূরা দিলাম, ভালো করে জপে জপে হামিংটাকে প্র্যাকটিস করে আসবে ইনশাআল্লাহ").',
+    audienceType: 'all',
+    allowFreePreview: true,
   },
   {
     id: 'vid-fatiha-mashq-ustad',
@@ -81,6 +85,8 @@ const INITIAL_VIDEOS: PublishedVideo[] = [
     videoUrl: '/assets/aistudio/WhatsApp_Video_2026-11-25_at_10.05.04_PM_198eff69.mp4',
     notes:
       'Ustad leads the full classroom in call-and-response Mashq recitation of Surah Al-Fatihah with breath control and Madd elongation.',
+    audienceType: 'paid-only',
+    allowFreePreview: false,
   },
   {
     id: 'vid-nahawand-ustad',
@@ -94,6 +100,8 @@ const INITIAL_VIDEOS: PublishedVideo[] = [
     videoUrl: '/assets/aistudio/WhatsApp_Video_2026-11-29_at_6.08.45_AM_bcba8d67.mp4',
     notes:
       'Ustad demonstrates Maqam Nahawand vocal scale transitions before Ta’awwudh and Bismillah ("ভালো করে বেশি বেশি জপে জপে পড়ে আসবেন ইনশাআল্লাহ").',
+    audienceType: 'all',
+    allowFreePreview: true,
   },
   {
     id: 'vid-mulk-intro',
@@ -106,6 +114,8 @@ const INITIAL_VIDEOS: PublishedVideo[] = [
     sourceType: 'recording',
     notes:
       'Listen closely to the echoing Qalqalah on بْ in Liyabluwakum (Ayah 2) and full 2-count Ghunnah in Ayah 4.',
+    audienceType: 'paid-only',
+    allowFreePreview: false,
   },
 ];
 
@@ -147,6 +157,8 @@ const DEFAULT_COURSE_CONFIG: CourseConfig = {
   billingCycle: 'Monthly',
   requirePaymentToJoin: true,
   autoApproveVerifiedTrx: false,
+  singlePaymentMethodOnly: false,
+  primaryPaymentMethod: 'bkash',
   paymentMethods: {
     bkashEnabled: true,
     bkashNumber: '01711-000000 (Personal / Send Money)',
@@ -252,6 +264,7 @@ export default function App() {
     queueLocked: false,
     autoMuteStudents: false,
     allowStudentCameras: true,
+    studentQuranLocked: true,
     announcement: '',
   });
 
@@ -456,6 +469,11 @@ export default function App() {
     [videos]
   );
 
+  const selectedSurahMaxAyah = useMemo(() => {
+    if (selectedSurah.ayahs.length > 0) return selectedSurah.ayahs.length;
+    return SURAH_CATALOG.find((s) => s.id === selectedSurahId)?.ayahCount ?? 30;
+  }, [selectedSurah, selectedSurahId]);
+
   useEffect(() => {
     if (
       selectedSurah.ayahs.length > 0 &&
@@ -468,7 +486,25 @@ export default function App() {
   const handleSelectSurah = (surahId: number) => {
     setSelectedSurahId(surahId);
     const cached = loadedSurahs[surahId];
+    const catalogMeta = SURAH_CATALOG.find((s) => s.id === surahId);
+    const nextMaxAyah =
+      cached?.ayahs.length || catalogMeta?.ayahCount || 30;
+
     setActiveAyah(cached?.ayahs[0]?.number ?? 1);
+    setStudents((prev) =>
+      prev.map((s) => {
+        const clampedStart = Math.min(Math.max(1, s.targetAyahStart), nextMaxAyah);
+        const clampedEnd = Math.min(
+          Math.max(clampedStart, s.targetAyahEnd),
+          nextMaxAyah
+        );
+        return {
+          ...s,
+          targetAyahStart: clampedStart,
+          targetAyahEnd: clampedEnd,
+        };
+      })
+    );
   };
 
   const handleToggleStudentMute = (studentId: string) => {
@@ -670,16 +706,87 @@ export default function App() {
     start: number,
     end: number
   ) => {
+    const safeStart = Math.min(Math.max(1, start), selectedSurahMaxAyah);
+    const safeEnd = Math.min(Math.max(safeStart, end), selectedSurahMaxAyah);
     setStudents((prev) =>
       prev.map((s) =>
         s.id === studentId
           ? {
               ...s,
-              targetAyahStart: start,
-              targetAyahEnd: Math.max(start, end),
+              targetAyahStart: safeStart,
+              targetAyahEnd: safeEnd,
             }
           : s
       )
+    );
+  };
+
+  const handleMatchAllStudentsAyahs = () => {
+    const maxAyah = selectedSurahMaxAyah;
+    setStudents((prev) => {
+      const count = Math.max(1, prev.length);
+      const span = Math.max(1, Math.floor(maxAyah / count));
+      return prev.map((s, idx) => {
+        const start = Math.min(maxAyah, (idx * span) % maxAyah + 1);
+        const end = Math.min(maxAyah, start + span - 1);
+        return {
+          ...s,
+          targetAyahStart: start,
+          targetAyahEnd: Math.max(start, end),
+        };
+      });
+    });
+  };
+
+  const handleUpdateStudentPaymentDate = (studentId: string, isoDate: string) => {
+    const targetMonth = getMonthKey(isoDate);
+    const todayMonth = getMonthKey(getTodayIso());
+    const isTodayOrRecent = targetMonth === todayMonth;
+
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== studentId) return s;
+        const existingMonths = new Set(s.paidMonths ?? []);
+        if (isTodayOrRecent) {
+          existingMonths.add(targetMonth);
+        } else {
+          existingMonths.delete(todayMonth);
+        }
+        return {
+          ...s,
+          lastPaymentDate: isoDate,
+          paymentPlan: courseConfig.billingCycle,
+          paidMonths: Array.from(existingMonths),
+          accessTier: 'paid',
+        };
+      })
+    );
+  };
+
+  const handleToggleStudentPaidMonth = (studentId: string, monthKey: string) => {
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== studentId) return s;
+        const set = new Set(s.paidMonths ?? []);
+        if (set.has(monthKey)) {
+          set.delete(monthKey);
+        } else {
+          set.add(monthKey);
+        }
+        const nextPaidMonths = Array.from(set);
+        const currentMonth = getMonthKey(getTodayIso());
+        const updatedLastDate =
+          monthKey === currentMonth && set.has(currentMonth)
+            ? getTodayIso()
+            : s.lastPaymentDate;
+
+        return {
+          ...s,
+          paidMonths: nextPaidMonths,
+          lastPaymentDate: updatedLastDate,
+          accessTier: nextPaidMonths.length > 0 ? 'paid' : s.accessTier,
+        };
+      })
     );
   };
 
@@ -841,6 +948,7 @@ export default function App() {
       if (existingStudent) {
         setPreviewStudentId(existingStudent.id);
       } else {
+        const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
         const newStudent: StudentParticipant = {
           id: account.id,
           name: account.fullName.split(' ')[0],
@@ -849,10 +957,12 @@ export default function App() {
           isMuted: true,
           isCameraOn: true,
           signalStrength: 4,
-          targetAyahStart: activeAyah,
-          targetAyahEnd: Math.min(15, activeAyah + 2),
+          targetAyahStart: startAyah,
+          targetAyahEnd: Math.min(selectedSurahMaxAyah, startAyah + 2),
           location: account.region.label,
           hasHandRaised: false,
+          lastPaymentDate: account.lastPaymentDate ?? getTodayIso(),
+          paymentPlan: courseConfig.billingCycle,
         };
         setStudents((prev) => [...prev, newStudent]);
         setPreviewStudentId(newStudent.id);
@@ -864,7 +974,13 @@ export default function App() {
     payment: PaymentEnrollmentRequest,
     setAsCurrentUser: boolean
   ) => {
+    if (payment.paymentType === 'renewal' && payment.studentId) {
+      handleUpdateStudentPaymentDate(payment.studentId, getTodayIso());
+      return;
+    }
+
     const accountId = `student-${payment.id}`;
+    const todayIso = getTodayIso();
     const account: AuthUserAccount = {
       id: accountId,
       fullName: payment.fullName,
@@ -872,6 +988,7 @@ export default function App() {
       role: 'student',
       region: payment.region,
       paymentVerified: true,
+      lastPaymentDate: todayIso,
     };
 
     setRegisteredAccounts((prev) => {
@@ -881,11 +998,30 @@ export default function App() {
       return exists ? prev : [account, ...prev];
     });
 
+    const clampedStart = Math.min(
+      Math.max(1, payment.targetAyahStart),
+      selectedSurahMaxAyah
+    );
+    const clampedEnd = Math.min(
+      Math.max(clampedStart, payment.targetAyahEnd),
+      selectedSurahMaxAyah
+    );
+
     setStudents((prev) => {
       const exists = prev.some(
         (s) => s.fullName.toLowerCase() === payment.fullName.toLowerCase()
       );
-      if (exists) return prev;
+      if (exists) {
+        return prev.map((s) =>
+          s.fullName.toLowerCase() === payment.fullName.toLowerCase()
+            ? {
+                ...s,
+                lastPaymentDate: todayIso,
+                paymentPlan: courseConfig.billingCycle,
+              }
+            : s
+        );
+      }
       const newStudent: StudentParticipant = {
         id: accountId,
         name: payment.fullName.split(' ')[0],
@@ -894,11 +1030,13 @@ export default function App() {
         isMuted: true,
         isCameraOn: true,
         signalStrength: 4,
-        targetAyahStart: payment.targetAyahStart,
-        targetAyahEnd: payment.targetAyahEnd,
+        targetAyahStart: clampedStart,
+        targetAyahEnd: clampedEnd,
         location: payment.region.label,
         hasHandRaised:
           payment.joinQueueImmediately && !classroomSettings.queueLocked,
+        lastPaymentDate: todayIso,
+        paymentPlan: courseConfig.billingCycle,
       };
       return [...prev, newStudent];
     });
@@ -930,12 +1068,85 @@ export default function App() {
     }
   };
 
+  const handleFreePreviewSignup = (account: AuthUserAccount) => {
+    setRegisteredAccounts((prev) => {
+      const exists = prev.some(
+        (a) => a.email.toLowerCase() === account.email.toLowerCase()
+      );
+      return exists ? prev : [account, ...prev];
+    });
+
+    const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
+    const endAyah = Math.min(selectedSurahMaxAyah, startAyah + 2);
+
+    setStudents((prev) => {
+      const existing = prev.find(
+        (s) =>
+          s.id === account.id ||
+          s.fullName.toLowerCase() === account.fullName.toLowerCase()
+      );
+      if (existing) return prev;
+
+      const previewStudent: StudentParticipant = {
+        id: account.id,
+        name: account.fullName.split(' ')[0],
+        fullName: account.fullName,
+        avatarVariant: 'zainab',
+        isMuted: true,
+        isCameraOn: true,
+        signalStrength: 4,
+        targetAyahStart: startAyah,
+        targetAyahEnd: endAyah,
+        location: account.region.label,
+        hasHandRaised: false,
+        paymentPlan: courseConfig.billingCycle,
+        paidMonths: [],
+        accessTier: 'free-preview',
+      };
+      return [...prev, previewStudent];
+    });
+
+    setTilawatGoals((prev) => {
+      if (prev[account.id]) return prev;
+      return {
+        ...prev,
+        [account.id]: {
+          studentId: account.id,
+          dailyTarget: 10,
+          memorizedCount: 0,
+          reviewedCount: 0,
+          loggedAyahNumbers: [],
+        },
+      };
+    });
+
+    setCurrentUser(account);
+    setRole('student');
+    setPreviewStudentId(account.id);
+    setWorkspaceView('student-dashboard');
+  };
+
   const handleSignupSubmitted = (
     enrollment: PaymentEnrollmentRequest,
     enrolledImmediately: boolean
   ) => {
     if (enrolledImmediately) {
       enrollPaidStudentFromPayment(enrollment, true);
+    } else {
+      setPendingPaymentCount((c) => c + 1);
+    }
+    if (adminToken) {
+      setPaymentRequests((prev) => [enrollment, ...prev]);
+    }
+  };
+
+  const handleStudentRenewalSubmitted = (
+    studentId: string,
+    enrollment: PaymentEnrollmentRequest,
+    enrolledImmediately: boolean
+  ) => {
+    if (enrolledImmediately) {
+      handleUpdateStudentPaymentDate(studentId, getTodayIso());
     } else {
       setPendingPaymentCount((c) => c + 1);
     }
@@ -1056,8 +1267,20 @@ export default function App() {
     targetAyahStart: number;
     targetAyahEnd: number;
     joinQueue: boolean;
+    accessTier?: 'paid' | 'free-preview';
   }) => {
     const id = `student-${Date.now()}`;
+    const safeStart = Math.min(
+      Math.max(1, payload.targetAyahStart),
+      selectedSurahMaxAyah
+    );
+    const safeEnd = Math.min(
+      Math.max(safeStart, payload.targetAyahEnd),
+      selectedSurahMaxAyah
+    );
+    const tier = payload.accessTier ?? 'paid';
+    const todayIso = getTodayIso();
+
     const newStudent: StudentParticipant = {
       id,
       name: payload.fullName.split(' ')[0],
@@ -1066,10 +1289,14 @@ export default function App() {
       isMuted: true,
       isCameraOn: true,
       signalStrength: 4,
-      targetAyahStart: payload.targetAyahStart,
-      targetAyahEnd: payload.targetAyahEnd,
+      targetAyahStart: safeStart,
+      targetAyahEnd: safeEnd,
       location: payload.location,
       hasHandRaised: payload.joinQueue && !classroomSettings.queueLocked,
+      lastPaymentDate: tier === 'paid' ? todayIso : undefined,
+      paymentPlan: courseConfig.billingCycle,
+      paidMonths: tier === 'paid' ? [getMonthKey(todayIso)] : [],
+      accessTier: tier,
     };
     setStudents((prev) => [...prev, newStudent]);
     setTilawatGoals((prev) => ({
@@ -1084,6 +1311,88 @@ export default function App() {
     }));
     if (payload.joinQueue && !classroomSettings.queueLocked) {
       setQueueIds((prev) => [...prev, id]);
+    }
+  };
+
+  const handleAddMultipleStudents = (
+    items: Array<{
+      id?: string;
+      fullName: string;
+      location: string;
+      targetAyahStart: number;
+      targetAyahEnd: number;
+      joinQueue: boolean;
+      accessTier: 'paid' | 'free-preview';
+    }>
+  ) => {
+    const todayIso = getTodayIso();
+    const currentMonth = getMonthKey(todayIso);
+    const addedIds: string[] = [];
+    const newStudents: StudentParticipant[] = [];
+    const existingNames = new Set(
+      students.map((s) => s.fullName.trim().toLowerCase())
+    );
+
+    items.forEach((item, index) => {
+      if (existingNames.has(item.fullName.trim().toLowerCase())) return;
+      existingNames.add(item.fullName.trim().toLowerCase());
+
+      const id = item.id || `student-${Date.now()}-${index}`;
+      const safeStart = Math.min(
+        Math.max(1, item.targetAyahStart),
+        selectedSurahMaxAyah
+      );
+      const safeEnd = Math.min(
+        Math.max(safeStart, item.targetAyahEnd),
+        selectedSurahMaxAyah
+      );
+
+      newStudents.push({
+        id,
+        name: item.fullName.split(' ')[0],
+        fullName: item.fullName,
+        avatarVariant: index % 2 === 0 ? 'bilal' : 'zainab',
+        isMuted: true,
+        isCameraOn: true,
+        signalStrength: 4,
+        targetAyahStart: safeStart,
+        targetAyahEnd: safeEnd,
+        location: item.location,
+        hasHandRaised: item.joinQueue && !classroomSettings.queueLocked,
+        lastPaymentDate: item.accessTier === 'paid' ? todayIso : undefined,
+        paymentPlan: courseConfig.billingCycle,
+        paidMonths: item.accessTier === 'paid' ? [currentMonth] : [],
+        accessTier: item.accessTier,
+      });
+
+      if (item.joinQueue && !classroomSettings.queueLocked) {
+        addedIds.push(id);
+      }
+    });
+
+    if (newStudents.length === 0) return;
+
+    setStudents((prev) => [...prev, ...newStudents]);
+    setTilawatGoals((prev) => {
+      const next = { ...prev };
+      for (const st of newStudents) {
+        if (!next[st.id]) {
+          next[st.id] = {
+            studentId: st.id,
+            dailyTarget: 10,
+            memorizedCount: 0,
+            reviewedCount: 0,
+            loggedAyahNumbers: [],
+          };
+        }
+      }
+      return next;
+    });
+    if (addedIds.length > 0) {
+      setQueueIds((prev) => [
+        ...prev,
+        ...addedIds.filter((id) => !prev.includes(id)),
+      ]);
     }
   };
 
@@ -1227,15 +1536,23 @@ export default function App() {
                 {courseConfig.billingCycle}
               </span>
               <span className="text-slate-600 dark:text-slate-300 hidden sm:inline">
-                Accepted:{' '}
-                {[
-                  courseConfig.paymentMethods.bkashEnabled && 'bKash',
-                  courseConfig.paymentMethods.nagadEnabled && 'Nagad',
-                  courseConfig.paymentMethods.rocketEnabled && 'Rocket',
-                  courseConfig.paymentMethods.cardEnabled && 'Bank/Card',
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'Open'}
+                {courseConfig.singlePaymentMethodOnly &&
+                courseConfig.primaryPaymentMethod
+                  ? `Active Payment: ${
+                      courseConfig.primaryPaymentMethod === 'card'
+                        ? 'Bank/Card'
+                        : courseConfig.primaryPaymentMethod.toUpperCase()
+                    }`
+                  : `Accepted: ${
+                      [
+                        courseConfig.paymentMethods.bkashEnabled && 'bKash',
+                        courseConfig.paymentMethods.nagadEnabled && 'Nagad',
+                        courseConfig.paymentMethods.rocketEnabled && 'Rocket',
+                        courseConfig.paymentMethods.cardEnabled && 'Bank/Card',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Open'
+                    }`}
               </span>
             </div>
             <button
@@ -1315,15 +1632,38 @@ export default function App() {
           goalsMap={tilawatGoals}
           publishedVideos={publishedVideos}
           latestFeedback={latestFeedback}
-          activeSurahId={selectedSurah.id}
-          activeSurahName={selectedSurah.name}
+          courseConfig={courseConfig}
+          selectedSurah={selectedSurah}
+          surahCatalog={SURAH_CATALOG}
+          isLoadingSurah={isLoadingSurah}
+          studentQuranLocked={classroomSettings.studentQuranLocked}
           activeAyah={activeAyah}
+          translationLang={translationLang}
+          tajweedEnabled={tajweedEnabled}
+          fontScale={fontScale}
           onChangePreviewStudent={setPreviewStudentId}
           onJoinOrLeaveQueue={handleJoinOrLeaveQueue}
           onAdjustGoalCount={handleAdjustGoalCount}
           onLogActiveAyah={handleLogActiveAyah}
           onChangeDailyTarget={handleChangeDailyTarget}
-          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onSelectSurah={handleSelectSurah}
+          onSelectAyah={setActiveAyah}
+          onChangeTranslation={setTranslationLang}
+          onToggleTajweed={() => setTajweedEnabled((prev) => !prev)}
+          onChangeFontScale={(delta) =>
+            setFontScale((prev) =>
+              Math.min(1.3, Math.max(0.85, Number((prev + delta).toFixed(2))))
+            )
+          }
+          onRenewalSubmitted={handleStudentRenewalSubmitted}
+          onOpenAuthModal={() => {
+            setAuthModalMode('login');
+            setAuthModalOpen(true);
+          }}
+          onOpenEnrollUpgrade={() => {
+            setAuthModalMode('signup');
+            setAuthModalOpen(true);
+          }}
           onOpenLiveClassroom={() => setWorkspaceView('classroom')}
           onOpenSurahInMushaf={(surahId) => {
             handleSelectSurah(surahId);
@@ -1339,6 +1679,7 @@ export default function App() {
           <AdminDashboard
             ustad={ustad}
             students={students}
+            registeredAccounts={registeredAccounts}
             queueIds={queueIds}
             completedList={completedList}
             videos={videos}
@@ -1375,9 +1716,13 @@ export default function App() {
             onPromoteStudent={handlePromoteStudentToFirst}
             onToggleStudentInQueue={handleJoinOrLeaveQueue}
             onUpdateStudentAyahRange={handleUpdateStudentAyahRange}
+            onUpdateStudentPaymentDate={handleUpdateStudentPaymentDate}
+            onToggleStudentPaidMonth={handleToggleStudentPaidMonth}
+            onMatchAllStudentsAyahs={handleMatchAllStudentsAyahs}
             onMuteAllStudents={handleMuteAll}
             onUnmuteAllStudents={handleUnmuteAll}
             onAddStudent={handleAddStudent}
+            onAddMultipleStudents={handleAddMultipleStudents}
             onRemoveStudent={handleRemoveStudent}
             onOpenLiveClassroom={() => setWorkspaceView('classroom')}
             onAdminLogout={() => {
@@ -1578,6 +1923,7 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         onLoginSuccess={handleLoginSuccess}
         onSignupSubmitted={handleSignupSubmitted}
+        onFreePreviewSignup={handleFreePreviewSignup}
         onSignOut={() => setCurrentUser(null)}
       />
       <UstadAdminModal
@@ -1588,6 +1934,7 @@ export default function App() {
         queueIds={queueIds}
         settings={classroomSettings}
         isRecording={isRecording}
+        maxAyahCount={selectedSurahMaxAyah}
         onPublishVideo={handlePublishVideo}
         onToggleVideoStatus={handleToggleVideoStatus}
         onDeleteVideo={handleDeleteVideo}
@@ -1608,7 +1955,16 @@ export default function App() {
       <PublishedVideosModal
         open={videosModalOpen}
         onClose={() => setVideosModalOpen(false)}
-        videos={adminToken ? videos : publishedVideos}
+        videos={
+          adminToken
+            ? videos
+            : publishedVideos.filter((v) =>
+                isVideoVisibleToStudent(
+                  v,
+                  students.find((s) => s.id === previewStudentId)
+                )
+              )
+        }
         initialVideo={previewVideoItem}
       />
       <TajweedGuideModal

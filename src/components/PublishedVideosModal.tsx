@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Film, Pause, Play, X } from 'lucide-react';
 import { PublishedVideo } from '../types/classroom';
+import { getVideoAudienceLabel } from '../utils/videoAccess';
 import { AudioWaveform3D } from './VisualPrimitives';
 
 interface PublishedVideosModalProps {
@@ -145,7 +146,12 @@ export const PublishedVideosModal: React.FC<PublishedVideosModalProps> = ({
                 </div>
 
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{activeVideo.title}</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{activeVideo.title}</h3>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">
+                      {getVideoAudienceLabel(activeVideo)}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {activeVideo.surahName} · {activeVideo.ayahRange} · Published{' '}
                     {activeVideo.publishedAt}
@@ -198,6 +204,9 @@ export const PublishedVideosModal: React.FC<PublishedVideosModalProps> = ({
                       {vid.surahName} · {vid.ayahRange} ·{' '}
                       <span className="font-mono-tabular">{vid.duration}</span>
                     </p>
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-semibold">
+                      {getVideoAudienceLabel(vid)}
+                    </span>
                   </button>
                 );
               })

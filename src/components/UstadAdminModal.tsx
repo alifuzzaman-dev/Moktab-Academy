@@ -24,6 +24,7 @@ import {
   PublishedVideo,
   StudentParticipant,
 } from '../types/classroom';
+import { getVideoAudienceLabel } from '../utils/videoAccess';
 
 interface UstadAdminModalProps {
   open: boolean;
@@ -33,6 +34,7 @@ interface UstadAdminModalProps {
   queueIds: string[];
   settings: ClassroomSettings;
   isRecording: boolean;
+  maxAyahCount?: number;
   onPublishVideo: (video: Omit<PublishedVideo, 'id' | 'publishedAt'>) => void;
   onToggleVideoStatus: (videoId: string) => void;
   onDeleteVideo: (videoId: string) => void;
@@ -54,6 +56,7 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
   queueIds,
   settings,
   isRecording,
+  maxAyahCount = 286,
   onPublishVideo,
   onToggleVideoStatus,
   onDeleteVideo,
@@ -77,6 +80,11 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
   );
   const [uploadedFileUrl, setUploadedFileUrl] = useState<string | undefined>(undefined);
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
+  const [audienceType, setAudienceType] = useState<
+    'all' | 'paid-only' | 'selected-students' | 'free-preview'
+  >('all');
+  const [targetStudentIds, setTargetStudentIds] = useState<string[]>([]);
+  const [allowFreePreview, setAllowFreePreview] = useState<boolean>(true);
   const [announcementDraft, setAnnouncementDraft] = useState(settings.announcement);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
 
@@ -93,8 +101,21 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
     }
   };
 
+  const toggleTargetStudent = (studentId: string) => {
+    setTargetStudentIds((prev) =>
+      prev.includes(studentId)
+        ? prev.filter((id) => id !== studentId)
+        : [...prev, studentId]
+    );
+  };
+
   const handleSubmitVideo = (status: 'published' | 'draft') => {
     if (!title.trim()) return;
+    if (audienceType === 'selected-students' && targetStudentIds.length === 0) {
+      setPublishNotice('Select at least 1 student when targeting specific students.');
+      setTimeout(() => setPublishNotice(null), 3000);
+      return;
+    }
     onPublishVideo({
       title: title.trim(),
       surahName,
@@ -104,6 +125,15 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
       sourceType: uploadedFileUrl ? 'upload' : 'recording',
       videoUrl: uploadedFileUrl,
       notes: notes.trim(),
+      audienceType,
+      targetStudentIds:
+        audienceType === 'selected-students' ? targetStudentIds : undefined,
+      allowFreePreview:
+        audienceType === 'free-preview'
+          ? true
+          : audienceType === 'paid-only'
+          ? false
+          : allowFreePreview,
     });
     setUploadedFileUrl(undefined);
     setUploadedFileName('');
@@ -274,6 +304,94 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
                   </div>
                 </div>
 
+                {/* Target Audience Controls */}
+                <div className="mt-3 p-3 rounded-xl bg-white/80 dark:bg-[#0D211B]/80 border border-slate-200 dark:border-emerald-400/15 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-950 dark:text-emerald-200">
+                      Who Can Watch This Video
+                    </span>
+                    {audienceType === 'all' && (
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowFreePreview}
+                          onChange={(e) => setAllowFreePreview(e.target.checked)}
+                        />
+                        <span>Include Free Preview (Unpaid) Students</span>
+                      </label>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(
+                      [
+                        { id: 'all', label: 'All Students' },
+                        { id: 'paid-only', label: 'Paid Course Only' },
+                        { id: 'free-preview', label: 'Free Preview' },
+                        { id: 'selected-students', label: 'Specific Students' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setAudienceType(opt.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          audienceType === opt.id
+                            ? 'bg-emerald-900 dark:bg-emerald-700 text-white border-emerald-900 dark:border-emerald-400'
+                            : 'bg-white dark:bg-[#081511] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-emerald-400/20'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {audienceType === 'selected-students' && (
+                    <div className="pt-1 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Select Course Students ({targetStudentIds.length} chosen)</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTargetStudentIds(students.map((s) => s.id))}
+                            className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
+                          >
+                            Select All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTargetStudentIds([])}
+                            className="font-semibold text-slate-500 hover:underline"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-32 overflow-y-auto thin-scrollbar">
+                        {students.map((st) => {
+                          const checked = targetStudentIds.includes(st.id);
+                          return (
+                            <label
+                              key={st.id}
+                              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer ${
+                                checked
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-400 text-emerald-950 dark:text-emerald-100 font-semibold'
+                                  : 'bg-white dark:bg-[#081511] border-slate-200 dark:border-emerald-400/15 text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleTargetStudent(st.id)}
+                              />
+                              <span className="truncate">{st.fullName}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                   <label className="btn-3d-tactile px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-2 cursor-pointer">
                     <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
@@ -348,6 +466,9 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
                                 }`}
                               >
                                 {vid.status}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#0D211B] text-slate-700 dark:text-slate-300 text-[10px] font-semibold">
+                                {getVideoAudienceLabel(vid, students)}
                               </span>
                             </div>
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -541,12 +662,15 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
                                 <input
                                   type="number"
                                   min={1}
-                                  max={15}
+                                  max={maxAyahCount}
                                   value={student.targetAyahStart}
                                   onChange={(e) =>
                                     onUpdateStudentAyahRange(
                                       student.id,
-                                      Math.max(1, Number(e.target.value) || 1),
+                                      Math.min(
+                                        maxAyahCount,
+                                        Math.max(1, Number(e.target.value) || 1)
+                                      ),
                                       student.targetAyahEnd
                                     )
                                   }
@@ -557,13 +681,16 @@ export const UstadAdminModal: React.FC<UstadAdminModalProps> = ({
                                 <input
                                   type="number"
                                   min={1}
-                                  max={15}
+                                  max={maxAyahCount}
                                   value={student.targetAyahEnd}
                                   onChange={(e) =>
                                     onUpdateStudentAyahRange(
                                       student.id,
                                       student.targetAyahStart,
-                                      Math.max(1, Number(e.target.value) || 1)
+                                      Math.min(
+                                        maxAyahCount,
+                                        Math.max(1, Number(e.target.value) || 1)
+                                      )
                                     )
                                   }
                                   aria-label={`${student.name} end ayah`}

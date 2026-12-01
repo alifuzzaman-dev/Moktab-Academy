@@ -118,6 +118,8 @@ let courseConfig: CourseConfig = {
   billingCycle: 'Monthly',
   requirePaymentToJoin: true,
   autoApproveVerifiedTrx: false,
+  singlePaymentMethodOnly: false,
+  primaryPaymentMethod: 'bkash',
   paymentMethods: {
     bkashEnabled: true,
     bkashNumber: '01711-000000 (Personal / Send Money)',
@@ -282,6 +284,16 @@ async function startServer() {
     }
 
     const pm = body.paymentMethods;
+    const singleOnly =
+      typeof body.singlePaymentMethodOnly === 'boolean'
+        ? body.singlePaymentMethodOnly
+        : Boolean(courseConfig.singlePaymentMethodOnly);
+    const primaryMethod: PaymentMethod = VALID_METHODS.has(
+      body.primaryPaymentMethod as PaymentMethod
+    )
+      ? (body.primaryPaymentMethod as PaymentMethod)
+      : courseConfig.primaryPaymentMethod ?? 'bkash';
+
     courseConfig = {
       courseTitle:
         typeof body.courseTitle === 'string' && body.courseTitle.trim()
@@ -299,23 +311,33 @@ async function startServer() {
         typeof body.autoApproveVerifiedTrx === 'boolean'
           ? body.autoApproveVerifiedTrx
           : courseConfig.autoApproveVerifiedTrx,
+      singlePaymentMethodOnly: singleOnly,
+      primaryPaymentMethod: primaryMethod,
       paymentMethods: {
-        bkashEnabled: Boolean(pm?.bkashEnabled),
+        bkashEnabled: singleOnly
+          ? primaryMethod === 'bkash'
+          : Boolean(pm?.bkashEnabled),
         bkashNumber:
           typeof pm?.bkashNumber === 'string'
             ? pm.bkashNumber.trim().slice(0, 80)
             : courseConfig.paymentMethods.bkashNumber,
-        nagadEnabled: Boolean(pm?.nagadEnabled),
+        nagadEnabled: singleOnly
+          ? primaryMethod === 'nagad'
+          : Boolean(pm?.nagadEnabled),
         nagadNumber:
           typeof pm?.nagadNumber === 'string'
             ? pm.nagadNumber.trim().slice(0, 80)
             : courseConfig.paymentMethods.nagadNumber,
-        rocketEnabled: Boolean(pm?.rocketEnabled),
+        rocketEnabled: singleOnly
+          ? primaryMethod === 'rocket'
+          : Boolean(pm?.rocketEnabled),
         rocketNumber:
           typeof pm?.rocketNumber === 'string'
             ? pm.rocketNumber.trim().slice(0, 80)
             : courseConfig.paymentMethods.rocketNumber,
-        cardEnabled: Boolean(pm?.cardEnabled),
+        cardEnabled: singleOnly
+          ? primaryMethod === 'card'
+          : Boolean(pm?.cardEnabled),
         bankDetails:
           typeof pm?.bankDetails === 'string'
             ? pm.bankDetails.trim().slice(0, 120)
@@ -346,10 +368,19 @@ async function startServer() {
         : '';
     const currency = body.currency === 'USD' ? 'USD' : 'BDT';
     const joinQueueImmediately = Boolean(body.joinQueueImmediately);
-    const targetAyahStart = Math.max(1, Math.min(15, Number(body.targetAyahStart) || 1));
+    const paymentType =
+      body.paymentType === 'renewal' ? 'renewal' : 'enrollment';
+    const studentId =
+      typeof body.studentId === 'string'
+        ? body.studentId.trim().slice(0, 80)
+        : undefined;
+    const targetAyahStart = Math.max(
+      1,
+      Math.min(286, Number(body.targetAyahStart) || 1)
+    );
     const targetAyahEnd = Math.max(
       targetAyahStart,
-      Math.min(15, Number(body.targetAyahEnd) || 3)
+      Math.min(286, Number(body.targetAyahEnd) || 3)
     );
 
     const rawRegion = body.region as {
@@ -376,6 +407,16 @@ async function startServer() {
     if (courseConfig.requirePaymentToJoin) {
       if (!VALID_METHODS.has(paymentMethod)) {
         res.status(400).json({ error: 'Please select a valid payment method.' });
+        return;
+      }
+      if (
+        courseConfig.singlePaymentMethodOnly &&
+        courseConfig.primaryPaymentMethod &&
+        paymentMethod !== courseConfig.primaryPaymentMethod
+      ) {
+        res.status(400).json({
+          error: `Only ${courseConfig.primaryPaymentMethod.toUpperCase()} is active for this course right now.`,
+        });
         return;
       }
       if (
@@ -425,12 +466,58 @@ async function startServer() {
         hour: '2-digit',
         minute: '2-digit',
       }),
+      paymentType,
+      studentId,
     };
 
     paymentRequests.unshift(record);
     res.status(201).json({
       enrollment: record,
       enrolledImmediately: autoApprove,
+    });
+  });
+
+  // 4B. Unpaid First-Time Student Free Preview Registration
+  app.post('/api/students/preview-signup', (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const fullName =
+      typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 80) : '';
+    const email =
+      typeof body.email === 'string'
+        ? body.email.trim().toLowerCase().slice(0, 120)
+        : '';
+
+    const rawRegion = body.region as {
+      label?: unknown;
+      lat?: unknown;
+      lng?: unknown;
+    } | null;
+    const regionLabel =
+      rawRegion && typeof rawRegion.label === 'string'
+        ? rawRegion.label.trim().slice(0, 100)
+        : '';
+    const lat = Number(rawRegion?.lat);
+    const lng = Number(rawRegion?.lng);
+
+    if (!fullName || !email || !email.includes('@')) {
+      res.status(400).json({ error: 'Valid student name and email are required.' });
+      return;
+    }
+    if (!regionLabel || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.status(400).json({ error: 'Valid Google Maps region is required.' });
+      return;
+    }
+
+    res.status(201).json({
+      account: {
+        id: `student-preview-${Date.now()}`,
+        fullName,
+        email,
+        role: 'student',
+        region: { label: regionLabel, lat, lng },
+        paymentVerified: false,
+        accessTier: 'free-preview',
+      },
     });
   });
 

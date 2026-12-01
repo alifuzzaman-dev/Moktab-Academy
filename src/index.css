@@ -3,8 +3,9 @@
 
 @layer base {
   :root {
+    --font-display: 'Outfit', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-quran: 'Amiri', 'Scheherazade New', serif;
+    --font-quran: 'Amiri Quran', 'Scheherazade New', 'Amiri', serif;
     --font-mono: 'JetBrains Mono', monospace;
   }
 
@@ -13,6 +14,11 @@
     background-color: #EEF3F0;
     color: #0F172A;
     transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
   }
 
   html.dark body {
@@ -25,11 +31,15 @@
 }
 
 .font-quran {
-  font-family: 'Amiri', 'Scheherazade New', serif;
+  font-family: var(--font-quran);
+  line-height: 2.35;
+  word-spacing: 0.06em;
+  font-feature-settings: "liga" 1, "calt" 1, "mark" 1, "mkmk" 1;
 }
 
 .font-quran-naskh {
-  font-family: 'Scheherazade New', 'Amiri', serif;
+  font-family: 'Scheherazade New', 'Amiri Quran', 'Amiri', serif;
+  line-height: 2.25;
 }
 
 .font-mono-tabular {
