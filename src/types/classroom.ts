@@ -46,6 +46,7 @@ export interface StudentParticipant {
   paymentPlan?: 'Monthly' | 'Full Course';
   paidMonths?: string[]; // YYYY-MM month keys
   accessTier?: 'paid' | 'free-preview';
+  approvalStatus?: 'approved' | 'pending' | 'rejected';
 }
 
 export interface UstadProfile {
@@ -109,6 +110,8 @@ export interface ClassroomSettings {
   allowStudentCameras: boolean;
   announcement: string;
   studentQuranLocked: boolean;
+  quranViewMode: 'whole-surah' | 'single-ayah';
+  hideTranslationForMemorization: boolean;
 }
 
 export interface StudentTilawatGoal {
@@ -133,12 +136,31 @@ export interface AuthUserAccount {
   email: string;
   role: RoleMode;
   region: StudentRegion;
+  avatarUrl?: string;
   paymentVerified?: boolean;
   lastPaymentDate?: string;
   accessTier?: 'paid' | 'free-preview';
+  approvalStatus?: 'approved' | 'pending' | 'rejected';
+  registeredAt?: string;
 }
 
 export type PaymentMethod = 'bkash' | 'nagad' | 'rocket' | 'card';
+
+export interface CourseCatalogItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: 'Tilawat' | 'Hifz' | 'Tajweed' | 'Qaida' | 'Maqam';
+  level: string;
+  schedule: string;
+  priceBdt: number;
+  priceUsd: number;
+  billingCycle: 'Monthly' | 'Full Course';
+  featuredSurahId: number;
+  enrolledCount: number;
+  instructorName: string;
+  isActive: boolean;
+}
 
 export interface CourseConfig {
   courseTitle: string;

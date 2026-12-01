@@ -157,7 +157,7 @@ export const StudentPaymentPopup: React.FC<StudentPaymentPopupProps> = ({
       const currency = activeMethod?.currency ?? 'BDT';
       const fallbackEmail =
         studentEmail ||
-        `${student.name.toLowerCase().replace(/[^a-z0-9]/g, '')}@nuralquran.org`;
+        `${student.name.toLowerCase().replace(/[^a-z0-9]/g, '')}@moktabacademy.org`;
 
       const res = await fetch('/api/payments/submit', {
         method: 'POST',

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   Award,
   BookMarked,
@@ -7,7 +7,6 @@ import {
   Minus,
   Plus,
   RotateCcw,
-  Trophy,
 } from 'lucide-react';
 import {
   RoleMode,
@@ -64,32 +63,6 @@ export const DailyTilawatGoals: React.FC<DailyTilawatGoalsProps> = ({
   );
   const goalReached = totalCompleted >= currentGoal.dailyTarget;
   const isActiveAyahLogged = currentGoal.loggedAyahNumbers.includes(activeAyah);
-
-  const leaderboard = useMemo(() => {
-    return students
-      .map((student) => {
-        const g = goalsMap[student.id] ?? {
-          studentId: student.id,
-          dailyTarget: 10,
-          memorizedCount: 0,
-          reviewedCount: 0,
-          loggedAyahNumbers: [],
-        };
-        // Weight memorized verses higher (2 pts) + reviewed verses (1 pt)
-        const points = g.memorizedCount * 2 + g.reviewedCount;
-        const totalVerses = g.memorizedCount + g.reviewedCount;
-        return {
-          student,
-          goal: g,
-          points,
-          totalVerses,
-        };
-      })
-      .sort((a, b) => b.points - a.points || b.totalVerses - a.totalVerses);
-  }, [students, goalsMap]);
-
-  const currentRank =
-    leaderboard.findIndex((entry) => entry.student.id === targetStudent.id) + 1;
 
   return (
     <div className="flex flex-col gap-4">
@@ -273,78 +246,6 @@ export const DailyTilawatGoals: React.FC<DailyTilawatGoalsProps> = ({
               Logged Ayahs: {currentGoal.loggedAyahNumbers.slice(-8).join(', ')}
             </p>
           )}
-        </div>
-      </section>
-
-      {/* 2. Live Class Tilawat Leaderboard */}
-      <section
-        aria-label="Class Tilawat Leaderboard"
-        className="surface-3d rounded-2xl p-4 border border-emerald-950/10 dark:border-emerald-400/15 flex flex-col gap-3"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Trophy className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            <h2 className="text-sm font-bold text-emerald-950 dark:text-emerald-100">
-              Class Leaderboard
-            </h2>
-          </div>
-          <span className="text-[11px] font-mono-tabular font-semibold text-amber-800 dark:text-amber-300">
-            {targetStudent.name}: Rank #{currentRank}
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-2">
-          {leaderboard.map((entry, idx) => {
-            const rank = idx + 1;
-            const isSelf = entry.student.id === targetStudent.id;
-            const isTopThree = rank <= 3;
-
-            return (
-              <div
-                key={entry.student.id}
-                className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
-                  isSelf
-                    ? 'bg-emerald-50/90 dark:bg-emerald-950/55 border-emerald-400/70 dark:border-emerald-400/40 shadow-xs'
-                    : 'bg-white dark:bg-[#091813]/90 border-slate-200/80 dark:border-emerald-400/15'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-6 h-6 rounded-lg text-[11px] font-bold font-mono-tabular flex items-center justify-center shrink-0 ${
-                      rank === 1
-                        ? 'bg-amber-500 text-white shadow-xs'
-                        : rank === 2
-                        ? 'bg-slate-300 dark:bg-slate-600 text-slate-800 dark:text-slate-100'
-                        : rank === 3
-                        ? 'bg-amber-700/80 text-white'
-                        : 'bg-slate-100 dark:bg-emerald-950/60 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {rank}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {entry.student.name}
-                      {isSelf && role === 'student' ? ' (You)' : ''}
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
-                      {entry.goal.memorizedCount} Mem · {entry.goal.reviewedCount} Rev
-                    </p>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <span
-                    className={`text-xs font-bold font-mono-tabular ${
-                      isTopThree ? 'text-emerald-900 dark:text-emerald-300' : 'text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {entry.points} pts
-                  </span>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </section>
     </div>

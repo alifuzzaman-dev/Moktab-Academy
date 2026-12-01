@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -31,6 +32,11 @@ interface AuthModalProps {
     enrolledImmediately: boolean
   ) => void;
   onFreePreviewSignup: (account: AuthUserAccount) => void;
+  onUpdateCurrentUserProfile?: (updates: {
+    fullName: string;
+    region: StudentRegion;
+    avatarUrl?: string;
+  }) => void;
   onSignOut: () => void;
 }
 
@@ -50,6 +56,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onLoginSuccess,
   onSignupSubmitted,
   onFreePreviewSignup,
+  onUpdateCurrentUserProfile,
   onSignOut,
 }) => {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
@@ -59,6 +66,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [region, setRegion] = useState<StudentRegion>(DEFAULT_REGION);
   const [joinQueueImmediately, setJoinQueueImmediately] = useState(true);
+  const [editProfileName, setEditProfileName] = useState(currentUser?.fullName ?? '');
+  const [editProfileRegion, setEditProfileRegion] = useState<StudentRegion>(
+    currentUser?.region ?? DEFAULT_REGION
+  );
+  const [editProfileAvatar, setEditProfileAvatar] = useState<string | undefined>(
+    currentUser?.avatarUrl
+  );
+  const [profileSavedNotice, setProfileSavedNotice] = useState(false);
 
   const enabledMethods = useMemo<
     Array<{
@@ -143,8 +158,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setMode(initialMode);
       setErrorMsg(null);
       setPendingReceipt(null);
+      setProfileSavedNotice(false);
+      if (currentUser) {
+        setEditProfileName(currentUser.fullName);
+        setEditProfileRegion(currentUser.region);
+        setEditProfileAvatar(currentUser.avatarUrl);
+      }
     }
-  }, [open, initialMode]);
+  }, [open, initialMode, currentUser]);
+
+  const handleProfilePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please select a valid image file (PNG, JPG, WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setErrorMsg('Profile picture must be 4 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setEditProfileAvatar(reader.result);
+        setErrorMsg(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   if (!open) return null;
 
@@ -394,6 +436,94 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {errorMsg && (
             <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-500/35 text-xs font-medium text-red-800 dark:text-red-200">
               {errorMsg}
+            </div>
+          )}
+
+          {currentUser && onUpdateCurrentUserProfile && !pendingReceipt && (
+            <div className="mb-5 rounded-2xl p-4 bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-300/70 dark:border-emerald-400/25 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl overflow-hidden bg-emerald-900 text-amber-200 border border-amber-400/50 flex items-center justify-center shrink-0 font-bold">
+                    {editProfileAvatar ? (
+                      <img
+                        src={editProfileAvatar}
+                        alt={editProfileName || currentUser.fullName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>{currentUser.fullName.charAt(0)}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
+                      Active Account: {currentUser.fullName}
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                      {currentUser.email} · {currentUser.region.label}
+                    </p>
+                  </div>
+                </div>
+                <label className="btn-3d-tactile px-3 py-1.5 rounded-xl text-[11px] font-semibold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5 cursor-pointer shrink-0">
+                  <Camera className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Upload Photo</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleProfilePhotoChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={editProfileName}
+                  onChange={(e) => setEditProfileName(e.target.value)}
+                  placeholder="Your full name"
+                  aria-label="Edit your full name"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="text"
+                  value={editProfileRegion.label}
+                  onChange={(e) =>
+                    setEditProfileRegion((prev) => ({ ...prev, label: e.target.value }))
+                  }
+                  placeholder="City, Country"
+                  aria-label="Edit your region"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {profileSavedNotice ? (
+                  <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    Profile &amp; photo updated!
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Update your MoktabAcademy profile photo &amp; region anytime
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateCurrentUserProfile({
+                      fullName: editProfileName.trim() || currentUser.fullName,
+                      region: editProfileRegion.label.trim()
+                        ? editProfileRegion
+                        : currentUser.region,
+                      avatarUrl: editProfileAvatar,
+                    });
+                    setProfileSavedNotice(true);
+                    setTimeout(() => setProfileSavedNotice(false), 2600);
+                  }}
+                  className="btn-3d-emerald px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                >
+                  Save Profile
+                </button>
+              </div>
             </div>
           )}
 
@@ -722,7 +852,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="amina@nuralquran.org"
+                  placeholder="amina@moktabacademy.org"
                   className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
                 />
               </div>

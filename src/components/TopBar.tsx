@@ -5,6 +5,7 @@ import {
   CreditCard,
   Film,
   GraduationCap,
+  Layers,
   Lock,
   Moon,
   Radio,
@@ -31,6 +32,7 @@ interface TopBarProps {
   isRecording: boolean;
   recordingSeconds: number;
   publishedVideoCount: number;
+  coursesCount: number;
   currentUser: AuthUserAccount | null;
   isAdminAuthenticated: boolean;
   courseConfig: CourseConfig;
@@ -39,6 +41,7 @@ interface TopBarProps {
   onToggleDarkMode: () => void;
   onOpenAdminPanel: () => void;
   onOpenVideosModal: () => void;
+  onOpenCoursesModal: () => void;
   onOpenAuthModal: () => void;
   onOpenEnrollModal: () => void;
 }
@@ -67,6 +70,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   isRecording,
   recordingSeconds,
   publishedVideoCount,
+  coursesCount,
   currentUser,
   isAdminAuthenticated,
   courseConfig,
@@ -75,6 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDarkMode,
   onOpenAdminPanel,
   onOpenVideosModal,
+  onOpenCoursesModal,
   onOpenAuthModal,
   onOpenEnrollModal,
 }) => {
@@ -91,13 +96,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="relative w-10 h-10 rounded-xl overflow-hidden shadow-[0_6px_14px_-4px_rgba(6,78,59,0.45)] ring-1 ring-amber-500/40 shrink-0 bg-[#064E3B]">
               <img
                 src="/src/assets/images/emblem_lantern_3d_1796056003817.jpg"
-                alt="NurAlQuran 3D Islamic geometric lantern emblem"
+                alt="MoktabAcademy 3D Islamic geometric lantern emblem"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover scale-110"
               />
             </div>
             <span className="text-lg font-bold tracking-tight text-emerald-950 dark:text-emerald-50 whitespace-nowrap shrink-0">
-              NurAlQuran Live
+              MoktabAcademy
             </span>
           </button>
         </div>
@@ -196,16 +201,31 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             type="button"
-            onClick={onOpenEnrollModal}
+            onClick={onOpenCoursesModal}
             className="btn-3d-emerald px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            title={`Course Fee: ৳${courseConfig.priceBdt} BDT / $${courseConfig.priceUsd} USD (${courseConfig.billingCycle})`}
+            title="Browse all MoktabAcademy courses"
           >
-            <CreditCard className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="font-mono-tabular">
-              {courseConfig.priceBdt > 0 ? `৳${courseConfig.priceBdt}` : 'Free'}
+            <Layers className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>All Courses</span>
+            <span className="font-mono-tabular text-[10px] px-1.5 py-0.2 rounded bg-white/20 text-amber-200">
+              {coursesCount}
             </span>
-            <span className="hidden xl:inline">· Enroll</span>
           </button>
+
+          {workspaceView !== 'admin-dashboard' && (
+            <button
+              type="button"
+              onClick={onOpenEnrollModal}
+              className="btn-3d-tactile px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title={`Active Course Fee: ৳${courseConfig.priceBdt} BDT / $${courseConfig.priceUsd} USD (${courseConfig.billingCycle})`}
+            >
+              <CreditCard className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-mono-tabular">
+                {courseConfig.priceBdt > 0 ? `৳${courseConfig.priceBdt}` : 'Free'}
+              </span>
+              <span className="hidden xl:inline">· Enroll</span>
+            </button>
+          )}
 
           <button
             type="button"

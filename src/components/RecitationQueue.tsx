@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Hand,
@@ -10,7 +9,6 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
-  CompletedRecitation,
   RoleMode,
   StudentParticipant,
   StudentTilawatGoal,
@@ -22,7 +20,6 @@ interface RecitationQueueProps {
   role: RoleMode;
   allStudents: StudentParticipant[];
   queueIds: string[];
-  completedList: CompletedRecitation[];
   activeAyah: number;
   surahName: string;
   previewStudentId: string;
@@ -51,7 +48,6 @@ export const RecitationQueue: React.FC<RecitationQueueProps> = ({
   role,
   allStudents,
   queueIds,
-  completedList,
   activeAyah,
   surahName,
   previewStudentId,
@@ -67,8 +63,6 @@ export const RecitationQueue: React.FC<RecitationQueueProps> = ({
   onLogActiveAyah,
   onChangeDailyTarget,
 }) => {
-  const [completedOpen, setCompletedOpen] = useState(false);
-
   const queuedStudents = queueIds
     .map((id) => allStudents.find((s) => s.id === id))
     .filter((s): s is StudentParticipant => Boolean(s));
@@ -380,7 +374,7 @@ export const RecitationQueue: React.FC<RecitationQueueProps> = ({
       </section>
       )}
 
-      {/* 3. Daily Tilawat Goals & Class Leaderboard Widget */}
+      {/* 3. Daily Tilawat Goals Widget */}
       {showGoals && (
         <DailyTilawatGoals
           role={role}
@@ -393,67 +387,6 @@ export const RecitationQueue: React.FC<RecitationQueueProps> = ({
           onLogActiveAyah={onLogActiveAyah}
           onChangeDailyTarget={onChangeDailyTarget}
         />
-      )}
-
-      {/* 4. Collapsible Completed Recitations Drawer */}
-      {showQueue && (
-      <section className="surface-3d rounded-2xl overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setCompletedOpen((prev) => !prev)}
-          aria-expanded={completedOpen}
-          className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-emerald-950/[0.03] dark:hover:bg-emerald-400/[0.05] transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span className="text-xs font-bold text-emerald-950 dark:text-emerald-100">
-              Completed Recitations
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-mono-tabular font-semibold text-slate-500 dark:text-slate-400">
-              {completedList.length}
-            </span>
-            {completedOpen ? (
-              <ChevronUp className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-            )}
-          </div>
-        </button>
-
-        {completedOpen && (
-          <div className="px-3.5 pb-3.5 pt-1 border-t border-slate-100 dark:border-emerald-400/15 flex flex-col gap-2 max-h-60 overflow-y-auto thin-scrollbar">
-            {completedList.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
-                No completed recitations yet. Click &ldquo;Next Serial&rdquo; when a student finishes.
-              </p>
-            ) : (
-              completedList.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-400/20"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-emerald-950 dark:text-emerald-100">{item.studentName}</span>
-                    <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
-                      {item.completedAt}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                    {item.surahName} · {item.ayahRange}
-                  </p>
-                  {item.stamps.length > 0 && (
-                    <p className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 mt-1">
-                      Feedback: {item.stamps.map((s) => s.shortLabel).join(', ')}
-                    </p>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </section>
       )}
     </aside>
   );

@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Maximize2,
   Mic,
   MicOff,
   Pause,
@@ -27,6 +28,7 @@ interface VideoStageProps {
   onSelectUstadVideoUrl?: (videoUrl: string) => void;
   onToggleStudentMute: (studentId: string) => void;
   onToggleUstadSpeaking: () => void;
+  onOpenFullscreenUstad?: () => void;
 }
 
 export const VideoStage: React.FC<VideoStageProps> = ({
@@ -39,6 +41,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onSelectUstadVideoUrl,
   onToggleStudentMute,
   onToggleUstadSpeaking,
+  onOpenFullscreenUstad,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [feedMode, setFeedMode] = useState<'video' | 'photo'>('video');
@@ -86,6 +89,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenFullscreenUstad && (
+              <button
+                type="button"
+                onClick={onOpenFullscreenUstad}
+                className="text-[10px] font-bold text-white bg-emerald-900 dark:bg-emerald-700 hover:bg-emerald-800 px-2 py-0.5 rounded-md flex items-center gap-1 transition-colors whitespace-nowrap"
+                title="Expand Ustad Live Video to Entire Screen for Full Concentration"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Full Screen</span>
+              </button>
+            )}
             {ustad.videoUrl && ustad.isCameraOn && (
               <button
                 type="button"

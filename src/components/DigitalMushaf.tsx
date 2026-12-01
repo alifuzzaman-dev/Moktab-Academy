@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Focus,
   Loader2,
   Mic,
   MicOff,
@@ -9,6 +13,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { TAJWEED_STAMPS } from '../data/classroomData';
@@ -16,6 +21,7 @@ import { SurahCatalogItem } from '../data/surahCatalog';
 import {
   FeedbackNotification,
   RoleMode,
+  StudentParticipant,
   SurahData,
   TajweedRuleType,
   TajweedStamp,
@@ -36,6 +42,10 @@ interface DigitalMushafProps {
   hasNextInQueue: boolean;
   latestFeedback: FeedbackNotification | null;
   isScreenSharing: boolean;
+  students?: StudentParticipant[];
+  queueIds?: string[];
+  quranViewMode?: 'whole-surah' | 'single-ayah';
+  hideTranslationForMemorization?: boolean;
   onSelectSurah: (surahId: number) => void;
   onSelectAyah: (ayahNum: number) => void;
   onChangeTranslation: (lang: TranslationLang) => void;
@@ -44,6 +54,9 @@ interface DigitalMushafProps {
   onMuteAll: () => void;
   onUnmuteAll: () => void;
   onNextSerial: () => void;
+  onPromoteStudent?: (studentId: string) => void;
+  onChangeQuranViewMode?: (mode: 'whole-surah' | 'single-ayah') => void;
+  onToggleHideTranslation?: () => void;
   onSendStamp: (stamp: TajweedStamp) => void;
   onDismissFeedback: () => void;
 }
@@ -98,6 +111,10 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
   hasNextInQueue,
   latestFeedback,
   isScreenSharing,
+  students = [],
+  queueIds = [],
+  quranViewMode = 'whole-surah',
+  hideTranslationForMemorization = false,
   onSelectSurah,
   onSelectAyah,
   onChangeTranslation,
@@ -106,6 +123,9 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
   onMuteAll,
   onUnmuteAll,
   onNextSerial,
+  onPromoteStudent,
+  onChangeQuranViewMode,
+  onToggleHideTranslation,
   onSendStamp,
   onDismissFeedback,
 }) => {
@@ -124,6 +144,24 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
     );
   }, [surahCatalog, surahQuery]);
 
+  const queuedStudents = useMemo(
+    () =>
+      queueIds
+        .map((id) => students.find((s) => s.id === id))
+        .filter((s): s is StudentParticipant => Boolean(s)),
+    [queueIds, students]
+  );
+
+  const visibleAyahs = useMemo(() => {
+    if (role === 'student' && quranViewMode === 'single-ayah') {
+      const matched =
+        selectedSurah.ayahs.find((a) => a.number === activeAyah) ??
+        selectedSurah.ayahs[0];
+      return matched ? [matched] : [];
+    }
+    return selectedSurah.ayahs;
+  }, [role, quranViewMode, selectedSurah.ayahs, activeAyah]);
+
   useEffect(() => {
     const el = ayahRefs.current[activeAyah];
     if (el) {
@@ -132,6 +170,8 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
   }, [activeAyah, selectedSurah.id]);
 
   const arabicFontPx = Math.round(28 * fontScale);
+  const shouldHideStudentTranslation =
+    role === 'student' && hideTranslationForMemorization;
 
   return (
     <main className="flex flex-col gap-4 min-w-0" aria-label="Interactive Digital Mushaf">
@@ -193,92 +233,166 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
             Complete Holy Quran · 114 Surahs
           </span>
 
-        {/* Translation, Tajweed & Font Controls */}
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Translation Segmented Control */}
-          <div
-            role="group"
-            aria-label="Translation language"
-            className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#071510] border border-slate-200 dark:border-emerald-400/20"
-          >
-            {(
-              [
-                { key: 'en', label: 'English' },
-                { key: 'bn', label: 'বাংলা' },
-                { key: 'none', label: 'Arabic Only' },
-              ] as const
-            ).map((item) => (
+          {/* Translation, Tajweed & Font Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Translation language"
+              className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#071510] border border-slate-200 dark:border-emerald-400/20"
+            >
+              {(
+                [
+                  { key: 'en', label: 'English' },
+                  { key: 'bn', label: 'বাংলা' },
+                  { key: 'none', label: 'Arabic Only' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onChangeTranslation(item.key)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all whitespace-nowrap shrink-0 ${
+                    translationLang === item.key
+                      ? 'bg-white dark:bg-emerald-800 text-emerald-950 dark:text-white shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleTajweed}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                tajweedEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-500/40'
+                  : 'bg-white dark:bg-[#0B201A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-emerald-400/20 hover:bg-slate-50 dark:hover:bg-emerald-950'
+              }`}
+            >
+              Tajweed {tajweedEnabled ? 'On' : 'Off'}
+            </button>
+
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-emerald-400/20 bg-white dark:bg-[#0B201A] overflow-hidden">
               <button
-                key={item.key}
                 type="button"
-                onClick={() => onChangeTranslation(item.key)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all whitespace-nowrap shrink-0 ${
-                  translationLang === item.key
-                    ? 'bg-white dark:bg-emerald-800 text-emerald-950 dark:text-white shadow-xs font-semibold'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                onClick={() => onChangeFontScale(-0.1)}
+                disabled={fontScale <= 0.85}
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-emerald-900/50 disabled:opacity-40 transition-colors"
+                aria-label="Decrease Arabic font size"
               >
-                {item.label}
+                <Minus className="w-3.5 h-3.5" />
               </button>
-            ))}
+              <span className="px-2 text-[11px] font-mono-tabular font-medium text-slate-600 dark:text-slate-300 border-x border-slate-200 dark:border-emerald-400/20">
+                {Math.round(fontScale * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeFontScale(0.1)}
+                disabled={fontScale >= 1.3}
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-emerald-900/50 disabled:opacity-40 transition-colors"
+                aria-label="Increase Arabic font size"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-
-          {/* Tajweed Toggle */}
-          <button
-            type="button"
-            onClick={onToggleTajweed}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-              tajweedEnabled
-                ? 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-500/40'
-                : 'bg-white dark:bg-[#0B201A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-emerald-400/20 hover:bg-slate-50 dark:hover:bg-emerald-950'
-            }`}
-          >
-            Tajweed {tajweedEnabled ? 'On' : 'Off'}
-          </button>
-
-          {/* Font Scale */}
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-emerald-400/20 bg-white dark:bg-[#0B201A] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => onChangeFontScale(-0.1)}
-              disabled={fontScale <= 0.85}
-              className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-emerald-900/50 disabled:opacity-40 transition-colors"
-              aria-label="Decrease Arabic font size"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <span className="px-2 text-[11px] font-mono-tabular font-medium text-slate-600 dark:text-slate-300 border-x border-slate-200 dark:border-emerald-400/20">
-              {Math.round(fontScale * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangeFontScale(0.1)}
-              disabled={fontScale >= 1.3}
-              className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-emerald-900/50 disabled:opacity-40 transition-colors"
-              aria-label="Increase Arabic font size"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
         </div>
       </section>
 
-      {/* 2. Ustad Lesson & Audio Control Deck (Visible in Ustad View) */}
+      {/* 2A. Ustad Live Classroom Row, Memorization & Audio Deck */}
       {role === 'ustad' && (
         <section
           aria-label="Ustad Lesson and Audio Controls"
           className="surface-3d rounded-2xl p-3.5 flex flex-col gap-3 border border-emerald-900/15 dark:border-emerald-400/20"
         >
-          {/* Row A: Surah/Ayah Sync + Master Mic + Advance Turn CTA */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Live Row Strip with Next Person in Row */}
+          <div className="rounded-xl p-2.5 bg-emerald-950 text-white flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="font-bold text-amber-200 uppercase tracking-wider text-[11px]">
+                  Live Recitation Row ({queuedStudents.length})
+                </span>
+                {activeReciterName && (
+                  <span className="text-emerald-200 truncate">
+                    · Reciting Now: <strong className="text-white">{activeReciterName}</strong>
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onNextSerial}
+                disabled={!activeReciterName && !hasNextInQueue}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-45 shrink-0"
+              >
+                <span>Next Person in Row</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {queuedStudents.length > 0 ? (
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 thin-scrollbar">
+                {queuedStudents.map((st, idx) => {
+                  const isLive = idx === 0;
+                  const isNext = idx === 1;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onPromoteStudent?.(st.id)}
+                      title={
+                        isLive
+                          ? `${st.fullName} is currently reciting`
+                          : `Click to call ${st.fullName} to recite now`
+                      }
+                      className={`px-2.5 py-1.5 rounded-xl border text-left flex items-center gap-2 shrink-0 transition-all ${
+                        isLive
+                          ? 'bg-emerald-700 border-amber-400/70 text-white shadow-sm'
+                          : isNext
+                          ? 'bg-white/15 border-amber-300/40 text-amber-100 hover:bg-white/25'
+                          : 'bg-white/5 border-white/15 text-emerald-100 hover:bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono-tabular ${
+                          isLive
+                            ? 'bg-amber-400 text-emerald-950'
+                            : 'bg-black/30 text-amber-200'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold truncate max-w-[110px]">
+                          {st.name}
+                        </p>
+                        <p className="text-[9px] opacity-80">
+                          {isLive ? 'Reciting Now' : isNext ? 'Up Next' : `Ayah ${st.targetAyahStart}–${st.targetAyahEnd}`}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-emerald-200/80">
+                No students currently in the recitation row.
+              </p>
+            )}
+          </div>
+
+          {/* Row A: Surah/Ayah Sync + Memorization Check + Master Mic */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <label className="sr-only" htmlFor="surah-select">Select Surah</label>
               <select
                 id="surah-select"
                 value={selectedSurah.id}
                 onChange={(e) => onSelectSurah(Number(e.target.value))}
-                className="max-w-[200px] px-2.5 py-2 rounded-xl bg-white dark:bg-[#0B201A] border border-slate-200 dark:border-emerald-400/25 text-xs font-semibold text-emerald-950 dark:text-emerald-100 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
+                className="max-w-[190px] px-2.5 py-2 rounded-xl bg-white dark:bg-[#0B201A] border border-slate-200 dark:border-emerald-400/25 text-xs font-semibold text-emerald-950 dark:text-emerald-100 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
               >
                 {surahCatalog.map((s) => (
                   <option key={s.id} value={s.id} className="dark:bg-[#0B201A] dark:text-slate-100">
@@ -301,35 +415,76 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1.5">
+              {/* Whole Surah vs Specific Ayah (Stuck Help) */}
+              {onChangeQuranViewMode && (
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#071510] border border-slate-200 dark:border-emerald-400/20">
+                  <button
+                    type="button"
+                    onClick={() => onChangeQuranViewMode('whole-surah')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                      quranViewMode === 'whole-surah'
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>Whole Surah</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeQuranViewMode('single-ayah')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                      quranViewMode === 'single-ayah'
+                        ? 'bg-amber-500 text-emerald-950 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Focus className="w-3 h-3" />
+                    <span>Only Ayah #{activeAyah}</span>
+                  </button>
+                </div>
+              )}
+
+              {onToggleHideTranslation && (
                 <button
                   type="button"
-                  onClick={onMuteAll}
-                  className="btn-3d-tactile px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  onClick={onToggleHideTranslation}
+                  className={`px-2.5 py-2 rounded-xl text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
+                    hideTranslationForMemorization
+                      ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border-amber-400/60'
+                      : 'bg-white dark:bg-[#0B201A] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-400/20'
+                  }`}
                 >
-                  <MicOff className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                  <span>Mute All Students</span>
+                  {hideTranslationForMemorization ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {hideTranslationForMemorization ? 'Meaning Hidden (Test)' : 'Hide Meaning'}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={onUnmuteAll}
-                  className="btn-3d-tactile px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Mic className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span>Unmute All</span>
-                </button>
-              </div>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={onNextSerial}
-              disabled={!activeReciterName && !hasNextInQueue}
-              className="btn-3d-emerald px-4 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              <span>Next Serial (Advance Turn)</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onMuteAll}
+                className="btn-3d-tactile px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <MicOff className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                <span>Mute All</span>
+              </button>
+              <button
+                type="button"
+                onClick={onUnmuteAll}
+                className="btn-3d-tactile px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Mic className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>Unmute All</span>
+              </button>
+            </div>
           </div>
 
           {/* Row B: Quick Tajweed Feedback Stamps */}
@@ -348,6 +503,48 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
               </button>
             ))}
           </div>
+        </section>
+      )}
+
+      {/* 2B. Student Live Recitation Row Banner (Visible in Student View — Clean Read-Only Row) */}
+      {role === 'student' && (
+        <section
+          aria-label="Student Live Recitation Row"
+          className="surface-3d rounded-2xl p-3 flex flex-col gap-2 border border-emerald-900/10 dark:border-emerald-400/20"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Student Recitation Row</span>
+            </span>
+            <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+              {quranViewMode === 'single-ayah'
+                ? `Ustad Focused Ayah #${activeAyah} (Memorization Help)`
+                : `Whole Surah View · Ayah ${activeAyah} Active`}
+            </span>
+          </div>
+
+          {queuedStudents.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5 thin-scrollbar">
+              {queuedStudents.map((st, idx) => (
+                <div
+                  key={st.id}
+                  className={`px-2.5 py-1 rounded-xl border text-[11px] flex items-center gap-1.5 shrink-0 ${
+                    idx === 0
+                      ? 'bg-emerald-900 text-white border-emerald-700 font-bold'
+                      : idx === 1
+                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-500/40 font-semibold'
+                      : 'bg-white dark:bg-[#0B201A] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-emerald-400/20'
+                  }`}
+                >
+                  <span className="font-mono-tabular">#{idx + 1}</span>
+                  <span>{st.name}</span>
+                  {idx === 0 && <span className="text-[9px] text-amber-300 uppercase">· Live</span>}
+                  {idx === 1 && <span className="text-[9px] opacity-80 uppercase">· Next</span>}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -424,12 +621,23 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
             </span>
           </div>
           <span className="text-xs font-mono-tabular text-amber-900/80 dark:text-amber-300 font-semibold">
-            Synced: Ayah {activeAyah}
+            {role === 'student' && quranViewMode === 'single-ayah'
+              ? `Memorization Focus: Ayah ${activeAyah}`
+              : `Synced: Ayah ${activeAyah}`}
           </span>
         </div>
 
+        {/* Single-Ayah Memorization Check Callout (Student View) */}
+        {role === 'student' && quranViewMode === 'single-ayah' && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-500/40 text-xs font-semibold text-amber-950 dark:text-amber-200 flex items-center justify-between gap-2">
+            <span>
+              Ustad has isolated <strong>Ayah {activeAyah}</strong> to help you recall and continue your memorization.
+            </span>
+          </div>
+        )}
+
         {/* Calligraphic Bismillah Header (omitted for Surah 1 & Surah 9) */}
-        {selectedSurah.id !== 1 && selectedSurah.id !== 9 && (
+        {selectedSurah.id !== 1 && selectedSurah.id !== 9 && !(role === 'student' && quranViewMode === 'single-ayah') && (
           <div className="text-center mb-6 py-3 rounded-xl bg-gradient-to-r from-transparent via-amber-900/[0.04] dark:via-amber-500/[0.08] to-transparent border-y border-amber-700/15 dark:border-amber-400/20">
             <p className="font-quran text-2xl sm:text-3xl text-emerald-950 dark:text-amber-100 tracking-normal" dir="rtl">
               بِسْمِ اللَّهِ الرَّحْمَـٰنِ الرَّحِيمِ
@@ -446,7 +654,7 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
 
         {/* Verses List */}
         <div className="flex flex-col gap-4 max-h-[560px] overflow-y-auto pr-1 thin-scrollbar">
-          {selectedSurah.ayahs.map((ayah) => {
+          {visibleAyahs.map((ayah) => {
             const isActive = ayah.number === activeAyah;
             return (
               <div
@@ -477,10 +685,28 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
                       </span>
                     )}
                   </div>
-                  {role === 'ustad' && !isActive && (
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500 hover:text-emerald-800 dark:hover:text-emerald-300">
-                      Click to focus Ayah
-                    </span>
+                  {role === 'ustad' && (
+                    <div className="flex items-center gap-2">
+                      {onChangeQuranViewMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectAyah(ayah.number);
+                            onChangeQuranViewMode('single-ayah');
+                          }}
+                          className="px-2 py-0.5 rounded-lg bg-amber-100/80 dark:bg-amber-950/70 hover:bg-amber-200 dark:hover:bg-amber-900 text-amber-900 dark:text-amber-200 text-[10px] font-bold flex items-center gap-1"
+                        >
+                          <Focus className="w-3 h-3" />
+                          <span>Show Only This Ayah</span>
+                        </button>
+                      )}
+                      {!isActive && (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 hover:text-emerald-800 dark:hover:text-emerald-300">
+                          Click to focus
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -503,13 +729,19 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
                   <GoldenVerseEndMarker arabicNumber={ayah.arabicNumber} />
                 </p>
 
-                {/* Translation Output */}
+                {/* Translation Output (Hidden if Ustad enabled Memorization Test) */}
                 {translationLang !== 'none' && (
-                  <div className="mt-3 pt-3 border-t border-amber-900/10 dark:border-amber-400/15">
-                    <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                      {translationLang === 'en' ? ayah.translationEn : ayah.translationBn}
-                    </p>
-                  </div>
+                  shouldHideStudentTranslation ? (
+                    <div className="mt-3 pt-2.5 border-t border-amber-900/10 dark:border-amber-400/15 text-[11px] italic text-amber-800 dark:text-amber-300">
+                      Memorization Test Active — Meaning hidden by Ustad
+                    </div>
+                  ) : (
+                    <div className="mt-3 pt-3 border-t border-amber-900/10 dark:border-amber-400/15">
+                      <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+                        {translationLang === 'en' ? ayah.translationEn : ayah.translationBn}
+                      </p>
+                    </div>
+                  )
                 )}
               </div>
             );
@@ -519,3 +751,4 @@ export const DigitalMushaf: React.FC<DigitalMushafProps> = ({
     </main>
   );
 };
+

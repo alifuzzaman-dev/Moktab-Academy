@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CreditCard,
+  LayoutGrid,
   ListOrdered,
   MapPin,
   Megaphone,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AllCoursesModal } from './components/AllCoursesModal';
 import { AuthModal } from './components/AuthModal';
 import { BottomDock } from './components/BottomDock';
 import {
@@ -28,8 +30,10 @@ import { RecitationQueue } from './components/RecitationQueue';
 import { StudentDashboard } from './components/StudentDashboard';
 import { TopBar } from './components/TopBar';
 import { UstadAdminModal } from './components/UstadAdminModal';
+import { UstadFullscreenModal } from './components/UstadFullscreenModal';
 import { VideoStage } from './components/VideoStage';
 import {
+  INITIAL_COURSES,
   INITIAL_STUDENTS,
   INITIAL_TILAWAT_GOALS,
   INITIAL_USTAD,
@@ -40,6 +44,7 @@ import {
   AuthUserAccount,
   ClassroomSettings,
   CompletedRecitation,
+  CourseCatalogItem,
   CourseConfig,
   FeedbackNotification,
   MobilePanelTab,
@@ -47,6 +52,7 @@ import {
   PublishedVideo,
   RoleMode,
   StudentParticipant,
+  StudentRegion,
   StudentTilawatGoal,
   SurahData,
   TajweedStamp,
@@ -123,30 +129,65 @@ const SEED_ACCOUNTS: AuthUserAccount[] = [
   {
     id: 'student-amina',
     fullName: 'Amina Rahman',
-    email: 'amina@nuralquran.org',
+    email: 'amina@moktabacademy.org',
     role: 'student',
     region: { label: 'Dhaka, Bangladesh', lat: 23.8103, lng: 90.4125 },
+    paymentVerified: true,
+    accessTier: 'paid',
+    approvalStatus: 'approved',
+    registeredAt: 'Enrolled · Verified',
   },
   {
     id: 'student-tariq',
     fullName: 'Tariq Hassan',
-    email: 'tariq@nuralquran.org',
+    email: 'tariq@moktabacademy.org',
     role: 'student',
     region: { label: 'London, United Kingdom', lat: 51.5072, lng: -0.1276 },
+    paymentVerified: true,
+    accessTier: 'paid',
+    approvalStatus: 'approved',
+    registeredAt: 'Enrolled · Verified',
   },
   {
     id: 'ustad-main',
     fullName: 'Ustad (Hifz & Tajweed)',
-    email: 'ustad@nuralquran.org',
+    email: 'ustad@moktabacademy.org',
     role: 'ustad',
     region: { label: 'Dhaka, Bangladesh', lat: 23.8103, lng: 90.4125 },
+    approvalStatus: 'approved',
   },
   {
     id: 'student-yusuf',
     fullName: 'Yusuf Siddiqui',
-    email: 'yusuf@nuralquran.org',
+    email: 'yusuf@moktabacademy.org',
     role: 'student',
     region: { label: 'Toronto, Canada', lat: 43.6532, lng: -79.3832 },
+    paymentVerified: true,
+    accessTier: 'paid',
+    approvalStatus: 'approved',
+    registeredAt: 'Enrolled · Verified',
+  },
+  {
+    id: 'reg-mahmudul',
+    fullName: 'Mahmudul Hasan',
+    email: 'mahmudul@moktabacademy.org',
+    role: 'student',
+    region: { label: 'Chattogram, Bangladesh', lat: 22.3569, lng: 91.7832 },
+    paymentVerified: false,
+    accessTier: 'free-preview',
+    approvalStatus: 'pending',
+    registeredAt: 'Today · New Signup',
+  },
+  {
+    id: 'reg-nusrat',
+    fullName: 'Nusrat Jahan',
+    email: 'nusrat@moktabacademy.org',
+    role: 'student',
+    region: { label: 'Sylhet, Bangladesh', lat: 24.8949, lng: 91.8687 },
+    paymentVerified: false,
+    accessTier: 'free-preview',
+    approvalStatus: 'pending',
+    registeredAt: 'Today · New Signup',
   },
 ];
 
@@ -185,7 +226,8 @@ export default function App() {
     envOverrideActive: false,
   });
 
-  // Course Pricing, Payment Methods & Pending Enrollment Queue
+  // Course Catalog, Pricing, Payment Methods & Pending Enrollment Queue
+  const [courses, setCourses] = useState<CourseCatalogItem[]>(INITIAL_COURSES);
   const [courseConfig, setCourseConfig] = useState<CourseConfig>(
     DEFAULT_COURSE_CONFIG
   );
@@ -265,6 +307,8 @@ export default function App() {
     autoMuteStudents: false,
     allowStudentCameras: true,
     studentQuranLocked: true,
+    quranViewMode: 'whole-surah',
+    hideTranslationForMemorization: false,
     announcement: '',
   });
 
@@ -276,6 +320,8 @@ export default function App() {
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const [adminPanelOpen, setAdminPanelOpen] = useState<boolean>(false);
   const [videosModalOpen, setVideosModalOpen] = useState<boolean>(false);
+  const [allCoursesOpen, setAllCoursesOpen] = useState<boolean>(false);
+  const [fullscreenUstadOpen, setFullscreenUstadOpen] = useState<boolean>(false);
   const [previewVideoItem, setPreviewVideoItem] = useState<PublishedVideo | null>(null);
   const [hasLeftClass, setHasLeftClass] = useState<boolean>(false);
 
@@ -1069,11 +1115,17 @@ export default function App() {
   };
 
   const handleFreePreviewSignup = (account: AuthUserAccount) => {
+    const accountWithStatus: AuthUserAccount = {
+      ...account,
+      accessTier: 'free-preview',
+      approvalStatus: 'pending',
+      registeredAt: 'Today · New Signup',
+    };
     setRegisteredAccounts((prev) => {
       const exists = prev.some(
-        (a) => a.email.toLowerCase() === account.email.toLowerCase()
+        (a) => a.email.toLowerCase() === accountWithStatus.email.toLowerCase()
       );
-      return exists ? prev : [account, ...prev];
+      return exists ? prev : [accountWithStatus, ...prev];
     });
 
     const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
@@ -1082,36 +1134,37 @@ export default function App() {
     setStudents((prev) => {
       const existing = prev.find(
         (s) =>
-          s.id === account.id ||
-          s.fullName.toLowerCase() === account.fullName.toLowerCase()
+          s.id === accountWithStatus.id ||
+          s.fullName.toLowerCase() === accountWithStatus.fullName.toLowerCase()
       );
       if (existing) return prev;
 
       const previewStudent: StudentParticipant = {
-        id: account.id,
-        name: account.fullName.split(' ')[0],
-        fullName: account.fullName,
+        id: accountWithStatus.id,
+        name: accountWithStatus.fullName.split(' ')[0],
+        fullName: accountWithStatus.fullName,
         avatarVariant: 'zainab',
         isMuted: true,
         isCameraOn: true,
         signalStrength: 4,
         targetAyahStart: startAyah,
         targetAyahEnd: endAyah,
-        location: account.region.label,
+        location: accountWithStatus.region.label,
         hasHandRaised: false,
         paymentPlan: courseConfig.billingCycle,
         paidMonths: [],
         accessTier: 'free-preview',
+        approvalStatus: 'pending',
       };
       return [...prev, previewStudent];
     });
 
     setTilawatGoals((prev) => {
-      if (prev[account.id]) return prev;
+      if (prev[accountWithStatus.id]) return prev;
       return {
         ...prev,
-        [account.id]: {
-          studentId: account.id,
+        [accountWithStatus.id]: {
+          studentId: accountWithStatus.id,
           dailyTarget: 10,
           memorizedCount: 0,
           reviewedCount: 0,
@@ -1120,9 +1173,9 @@ export default function App() {
       };
     });
 
-    setCurrentUser(account);
+    setCurrentUser(accountWithStatus);
     setRole('student');
-    setPreviewStudentId(account.id);
+    setPreviewStudentId(accountWithStatus.id);
     setWorkspaceView('student-dashboard');
   };
 
@@ -1241,6 +1294,167 @@ export default function App() {
     } catch {
       // Ignore transient errors
     }
+  };
+
+  const handleApproveStudentRegistration = (
+    id: string,
+    source: 'account' | 'payment' | 'student'
+  ) => {
+    if (source === 'payment') {
+      void handleApprovePayment(id);
+      return;
+    }
+
+    const todayIso = getTodayIso();
+    const currentMonth = getMonthKey(todayIso);
+
+    if (source === 'account') {
+      const targetAcc = registeredAccounts.find((a) => a.id === id);
+      setRegisteredAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === id
+            ? {
+                ...acc,
+                approvalStatus: 'approved',
+                paymentVerified: true,
+                accessTier: 'paid',
+                lastPaymentDate: todayIso,
+              }
+            : acc
+        )
+      );
+
+      if (targetAcc) {
+        setStudents((prev) => {
+          const exists = prev.some(
+            (s) =>
+              s.id === id ||
+              s.fullName.trim().toLowerCase() ===
+                targetAcc.fullName.trim().toLowerCase()
+          );
+          if (exists) {
+            return prev.map((s) =>
+              s.id === id ||
+              s.fullName.trim().toLowerCase() ===
+                targetAcc.fullName.trim().toLowerCase()
+                ? {
+                    ...s,
+                    approvalStatus: 'approved',
+                    accessTier: 'paid',
+                    lastPaymentDate: todayIso,
+                    paidMonths: Array.from(
+                      new Set([...(s.paidMonths ?? []), currentMonth])
+                    ),
+                  }
+                : s
+            );
+          }
+          const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
+          const approvedStudent: StudentParticipant = {
+            id: targetAcc.id,
+            name: targetAcc.fullName.split(' ')[0],
+            fullName: targetAcc.fullName,
+            avatarVariant: 'bilal',
+            isMuted: true,
+            isCameraOn: true,
+            signalStrength: 4,
+            targetAyahStart: startAyah,
+            targetAyahEnd: Math.min(selectedSurahMaxAyah, startAyah + 2),
+            location: targetAcc.region.label,
+            hasHandRaised: false,
+            lastPaymentDate: todayIso,
+            paymentPlan: courseConfig.billingCycle,
+            paidMonths: [currentMonth],
+            accessTier: 'paid',
+            approvalStatus: 'approved',
+          };
+          return [...prev, approvedStudent];
+        });
+
+        setTilawatGoals((prev) => {
+          if (prev[targetAcc.id]) return prev;
+          return {
+            ...prev,
+            [targetAcc.id]: {
+              studentId: targetAcc.id,
+              dailyTarget: 10,
+              memorizedCount: 0,
+              reviewedCount: 0,
+              loggedAyahNumbers: [],
+            },
+          };
+        });
+      }
+      return;
+    }
+
+    // source === 'student'
+    const targetSt = students.find((s) => s.id === id);
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.id === id
+          ? {
+              ...s,
+              approvalStatus: 'approved',
+              accessTier: 'paid',
+              lastPaymentDate: todayIso,
+              paidMonths: Array.from(
+                new Set([...(s.paidMonths ?? []), currentMonth])
+              ),
+            }
+          : s
+      )
+    );
+    if (targetSt) {
+      setRegisteredAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === id ||
+          acc.fullName.trim().toLowerCase() ===
+            targetSt.fullName.trim().toLowerCase()
+            ? {
+                ...acc,
+                approvalStatus: 'approved',
+                paymentVerified: true,
+                accessTier: 'paid',
+                lastPaymentDate: todayIso,
+              }
+            : acc
+        )
+      );
+    }
+  };
+
+  const handleRejectStudentRegistration = (
+    id: string,
+    source: 'account' | 'payment' | 'student'
+  ) => {
+    if (source === 'payment') {
+      void handleRejectPayment(id);
+      return;
+    }
+
+    const targetAcc = registeredAccounts.find((a) => a.id === id);
+    const targetSt = students.find((s) => s.id === id);
+    const matchName = (targetAcc?.fullName ?? targetSt?.fullName ?? '')
+      .trim()
+      .toLowerCase();
+
+    setRegisteredAccounts((prev) =>
+      prev.map((acc) =>
+        acc.id === id ||
+        (matchName && acc.fullName.trim().toLowerCase() === matchName)
+          ? { ...acc, approvalStatus: 'rejected' }
+          : acc
+      )
+    );
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.id === id ||
+        (matchName && s.fullName.trim().toLowerCase() === matchName)
+          ? { ...s, approvalStatus: 'rejected' }
+          : s
+      )
+    );
   };
 
   const handleAdminLogout = async () => {
@@ -1396,6 +1610,145 @@ export default function App() {
     }
   };
 
+  const handleUpdateStudentProfile = (
+    studentId: string,
+    updates: { fullName?: string; location?: string; avatarUrl?: string }
+  ) => {
+    const targetStudent = students.find((s) => s.id === studentId);
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== studentId) return s;
+        const nextFullName = updates.fullName ?? s.fullName;
+        return {
+          ...s,
+          fullName: nextFullName,
+          name: nextFullName.split(' ')[0] || s.name,
+          location: updates.location ?? s.location,
+          avatarUrl:
+            updates.avatarUrl !== undefined ? updates.avatarUrl : s.avatarUrl,
+        };
+      })
+    );
+
+    if (
+      currentUser &&
+      (currentUser.id === studentId ||
+        (targetStudent && currentUser.fullName === targetStudent.fullName))
+    ) {
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              fullName: updates.fullName ?? prev.fullName,
+              region: updates.location
+                ? { ...prev.region, label: updates.location }
+                : prev.region,
+              avatarUrl:
+                updates.avatarUrl !== undefined
+                  ? updates.avatarUrl
+                  : prev.avatarUrl,
+            }
+          : prev
+      );
+    }
+
+    setRegisteredAccounts((prev) =>
+      prev.map((acc) => {
+        if (
+          acc.id === studentId ||
+          (targetStudent && acc.fullName === targetStudent.fullName)
+        ) {
+          return {
+            ...acc,
+            fullName: updates.fullName ?? acc.fullName,
+            region: updates.location
+              ? { ...acc.region, label: updates.location }
+              : acc.region,
+            avatarUrl:
+              updates.avatarUrl !== undefined
+                ? updates.avatarUrl
+                : acc.avatarUrl,
+          };
+        }
+        return acc;
+      })
+    );
+  };
+
+  const handleUpdateCurrentUserProfile = (updates: {
+    fullName: string;
+    region: StudentRegion;
+    avatarUrl?: string;
+  }) => {
+    if (!currentUser) return;
+    const prevName = currentUser.fullName;
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            fullName: updates.fullName,
+            region: updates.region,
+            avatarUrl: updates.avatarUrl,
+          }
+        : prev
+    );
+    setRegisteredAccounts((prev) =>
+      prev.map((acc) =>
+        acc.id === currentUser.id
+          ? {
+              ...acc,
+              fullName: updates.fullName,
+              region: updates.region,
+              avatarUrl: updates.avatarUrl,
+            }
+          : acc
+      )
+    );
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.id === currentUser.id || s.fullName === prevName
+          ? {
+              ...s,
+              fullName: updates.fullName,
+              name: updates.fullName.split(' ')[0] || s.name,
+              location: updates.region.label,
+              avatarUrl: updates.avatarUrl,
+            }
+          : s
+      )
+    );
+  };
+
+  const handleSelectActiveCourse = (course: CourseCatalogItem) => {
+    setCourseConfig((prev) => ({
+      ...prev,
+      courseTitle: course.title,
+      priceBdt: course.priceBdt,
+      priceUsd: course.priceUsd,
+      billingCycle: course.billingCycle,
+    }));
+    handleSelectSurah(course.featuredSurahId);
+  };
+
+  const handleToggleCourseActive = (courseId: string) => {
+    setCourses((prev) =>
+      prev.map((c) => (c.id === courseId ? { ...c, isActive: !c.isActive } : c))
+    );
+  };
+
+  const handleAddCourse = (
+    payload: Omit<CourseCatalogItem, 'id' | 'enrolledCount'>
+  ) => {
+    setCourses((prev) => [
+      {
+        ...payload,
+        id: `course-${Date.now()}`,
+        enrolledCount: 1,
+      },
+      ...prev,
+    ]);
+  };
+
   const handleRemoveStudent = (studentId: string) => {
     setStudents((prev) => prev.filter((s) => s.id !== studentId));
     setQueueIds((prev) => prev.filter((id) => id !== studentId));
@@ -1436,7 +1789,7 @@ export default function App() {
           <div className="w-16 h-16 mx-auto rounded-2xl overflow-hidden shadow-lg ring-2 ring-amber-500/40 mb-4">
             <img
               src="/src/assets/images/emblem_lantern_3d_1796056003817.jpg"
-              alt="NurAlQuran emblem"
+              alt="MoktabAcademy emblem"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
@@ -1495,12 +1848,14 @@ export default function App() {
         isRecording={isRecording}
         recordingSeconds={recordingSeconds}
         publishedVideoCount={publishedVideos.length}
+        coursesCount={courses.filter((c) => c.isActive).length}
         currentUser={currentUser}
         isAdminAuthenticated={Boolean(adminToken)}
         courseConfig={courseConfig}
         pendingPaymentCount={pendingPaymentCount}
         isDarkMode={isDarkMode}
         onToggleDarkMode={() => setIsDarkMode((prev) => !prev)}
+        onOpenCoursesModal={() => setAllCoursesOpen(true)}
         onOpenAdminPanel={() => {
           if (adminToken) {
             setAdminPanelOpen(true);
@@ -1522,37 +1877,26 @@ export default function App() {
         }}
       />
 
-      {/* Public Course Fee & Payment Methods Banner (Visible to All Visitors) */}
+      {/* All Courses Button & Active Enrollment Bar (Visible to All Visitors) */}
       {workspaceView !== 'admin-dashboard' && (
         <div className="w-full max-w-[1520px] mx-auto px-4 lg:px-6 pt-3">
           <div className="surface-3d rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-950 dark:text-emerald-100">
-                <CreditCard className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>{courseConfig.courseTitle}</span>
+              <button
+                type="button"
+                onClick={() => setAllCoursesOpen(true)}
+                className="btn-3d-emerald px-3.5 py-1.5 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 shrink-0"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>All Courses ({courses.filter((c) => c.isActive).length})</span>
+              </button>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-950 dark:text-emerald-100">
+                <CreditCard className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>Active: {courseConfig.courseTitle}</span>
               </span>
               <span className="font-mono-tabular font-bold text-emerald-900 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/70 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-400/25">
                 ৳{courseConfig.priceBdt} BDT / ${courseConfig.priceUsd} USD ·{' '}
                 {courseConfig.billingCycle}
-              </span>
-              <span className="text-slate-600 dark:text-slate-300 hidden sm:inline">
-                {courseConfig.singlePaymentMethodOnly &&
-                courseConfig.primaryPaymentMethod
-                  ? `Active Payment: ${
-                      courseConfig.primaryPaymentMethod === 'card'
-                        ? 'Bank/Card'
-                        : courseConfig.primaryPaymentMethod.toUpperCase()
-                    }`
-                  : `Accepted: ${
-                      [
-                        courseConfig.paymentMethods.bkashEnabled && 'bKash',
-                        courseConfig.paymentMethods.nagadEnabled && 'Nagad',
-                        courseConfig.paymentMethods.rocketEnabled && 'Rocket',
-                        courseConfig.paymentMethods.cardEnabled && 'Bank/Card',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || 'Open'
-                    }`}
               </span>
             </div>
             <button
@@ -1561,7 +1905,7 @@ export default function App() {
                 setAuthModalMode('signup');
                 setAuthModalOpen(true);
               }}
-              className="btn-3d-emerald px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white shrink-0"
+              className="btn-3d-tactile px-3.5 py-1.5 rounded-xl text-xs font-semibold text-emerald-950 dark:text-emerald-100 shrink-0"
             >
               Enroll &amp; Pay to Join
             </button>
@@ -1631,12 +1975,15 @@ export default function App() {
           completedList={completedList}
           goalsMap={tilawatGoals}
           publishedVideos={publishedVideos}
-          latestFeedback={latestFeedback}
           courseConfig={courseConfig}
           selectedSurah={selectedSurah}
           surahCatalog={SURAH_CATALOG}
           isLoadingSurah={isLoadingSurah}
           studentQuranLocked={classroomSettings.studentQuranLocked}
+          quranViewMode={classroomSettings.quranViewMode}
+          hideTranslationForMemorization={
+            classroomSettings.hideTranslationForMemorization
+          }
           activeAyah={activeAyah}
           translationLang={translationLang}
           tajweedEnabled={tajweedEnabled}
@@ -1656,6 +2003,7 @@ export default function App() {
             )
           }
           onRenewalSubmitted={handleStudentRenewalSubmitted}
+          onUpdateStudentProfile={handleUpdateStudentProfile}
           onOpenAuthModal={() => {
             setAuthModalMode('login');
             setAuthModalOpen(true);
@@ -1664,6 +2012,8 @@ export default function App() {
             setAuthModalMode('signup');
             setAuthModalOpen(true);
           }}
+          onOpenCoursesModal={() => setAllCoursesOpen(true)}
+          onOpenFullscreenUstad={() => setFullscreenUstadOpen(true)}
           onOpenLiveClassroom={() => setWorkspaceView('classroom')}
           onOpenSurahInMushaf={(surahId) => {
             handleSelectSurah(surahId);
@@ -1683,6 +2033,7 @@ export default function App() {
             queueIds={queueIds}
             completedList={completedList}
             videos={videos}
+            courses={courses}
             settings={classroomSettings}
             goalsMap={tilawatGoals}
             liveStampCounts={liveStampCounts}
@@ -1698,6 +2049,7 @@ export default function App() {
             onToggleRecording={handleToggleRecording}
             onSelectSurah={handleSelectSurah}
             onSelectAyah={setActiveAyah}
+            onNextSerial={handleNextSerial}
             onPublishVideo={handlePublishVideo}
             onToggleVideoStatus={handleToggleVideoStatus}
             onDeleteVideo={handleDeleteVideo}
@@ -1709,8 +2061,13 @@ export default function App() {
               setClassroomSettings((prev) => ({ ...prev, ...partial }))
             }
             onSaveCourseConfig={handleSaveCourseConfig}
+            onToggleCourseActive={handleToggleCourseActive}
+            onSelectActiveCourse={handleSelectActiveCourse}
+            onAddCourse={handleAddCourse}
             onApprovePayment={handleApprovePayment}
             onRejectPayment={handleRejectPayment}
+            onApproveStudentRegistration={handleApproveStudentRegistration}
+            onRejectStudentRegistration={handleRejectStudentRegistration}
             onToggleStudentMic={handleToggleStudentMute}
             onToggleStudentCam={handleToggleStudentCam}
             onPromoteStudent={handlePromoteStudentToFirst}
@@ -1718,12 +2075,14 @@ export default function App() {
             onUpdateStudentAyahRange={handleUpdateStudentAyahRange}
             onUpdateStudentPaymentDate={handleUpdateStudentPaymentDate}
             onToggleStudentPaidMonth={handleToggleStudentPaidMonth}
+            onUpdateStudentProfile={handleUpdateStudentProfile}
             onMatchAllStudentsAyahs={handleMatchAllStudentsAyahs}
             onMuteAllStudents={handleMuteAll}
             onUnmuteAllStudents={handleUnmuteAll}
             onAddStudent={handleAddStudent}
             onAddMultipleStudents={handleAddMultipleStudents}
             onRemoveStudent={handleRemoveStudent}
+            onOpenFullscreenUstad={() => setFullscreenUstadOpen(true)}
             onOpenLiveClassroom={() => setWorkspaceView('classroom')}
             onAdminLogout={() => {
               void handleAdminLogout();
@@ -1807,6 +2166,7 @@ export default function App() {
                   onToggleUstadSpeaking={() =>
                     setUstad((prev) => ({ ...prev, isSpeaking: !prev.isSpeaking }))
                   }
+                  onOpenFullscreenUstad={() => setFullscreenUstadOpen(true)}
                 />
               </div>
 
@@ -1825,6 +2185,12 @@ export default function App() {
                   hasNextInQueue={queueIds.length > 0}
                   latestFeedback={latestFeedback}
                   isScreenSharing={isScreenSharing}
+                  students={students}
+                  queueIds={queueIds}
+                  quranViewMode={classroomSettings.quranViewMode}
+                  hideTranslationForMemorization={
+                    classroomSettings.hideTranslationForMemorization
+                  }
                   onSelectSurah={handleSelectSurah}
                   onSelectAyah={setActiveAyah}
                   onChangeTranslation={setTranslationLang}
@@ -1837,6 +2203,17 @@ export default function App() {
                   onMuteAll={handleMuteAll}
                   onUnmuteAll={handleUnmuteAll}
                   onNextSerial={handleNextSerial}
+                  onPromoteStudent={handlePromoteStudentToFirst}
+                  onChangeQuranViewMode={(mode) =>
+                    setClassroomSettings((prev) => ({ ...prev, quranViewMode: mode }))
+                  }
+                  onToggleHideTranslation={() =>
+                    setClassroomSettings((prev) => ({
+                      ...prev,
+                      hideTranslationForMemorization:
+                        !prev.hideTranslationForMemorization,
+                    }))
+                  }
                   onSendStamp={handleSendStamp}
                   onDismissFeedback={() => setLatestFeedback(null)}
                 />
@@ -1853,7 +2230,6 @@ export default function App() {
                     role={role}
                     allStudents={students}
                     queueIds={queueIds}
-                    completedList={completedList}
                     activeAyah={activeAyah}
                     surahName={selectedSurah.name}
                     previewStudentId={previewStudentId}
@@ -1875,7 +2251,6 @@ export default function App() {
                     role={role}
                     allStudents={students}
                     queueIds={queueIds}
-                    completedList={completedList}
                     activeAyah={activeAyah}
                     surahName={selectedSurah.name}
                     previewStudentId={previewStudentId}
@@ -1914,6 +2289,33 @@ export default function App() {
       />
 
       {/* Interactive Modals */}
+      <AllCoursesModal
+        open={allCoursesOpen}
+        courses={courses}
+        activeCourseTitle={courseConfig.courseTitle}
+        courseConfig={courseConfig}
+        onClose={() => setAllCoursesOpen(false)}
+        onSelectCourseForClassroom={(course) => {
+          handleSelectActiveCourse(course);
+          setWorkspaceView('classroom');
+        }}
+        onEnrollCourse={(course) => {
+          handleSelectActiveCourse(course);
+          setAuthModalMode('signup');
+          setAuthModalOpen(true);
+        }}
+      />
+      <UstadFullscreenModal
+        open={fullscreenUstadOpen}
+        ustad={ustad}
+        lessonTitle={`${selectedSurah.id}. ${selectedSurah.name}`}
+        activeAyah={activeAyah}
+        clips={publishedVideos}
+        onSelectClipUrl={(url) =>
+          setUstad((prev) => ({ ...prev, videoUrl: url }))
+        }
+        onClose={() => setFullscreenUstadOpen(false)}
+      />
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
@@ -1924,6 +2326,7 @@ export default function App() {
         onLoginSuccess={handleLoginSuccess}
         onSignupSubmitted={handleSignupSubmitted}
         onFreePreviewSignup={handleFreePreviewSignup}
+        onUpdateCurrentUserProfile={handleUpdateCurrentUserProfile}
         onSignOut={() => setCurrentUser(null)}
       />
       <UstadAdminModal

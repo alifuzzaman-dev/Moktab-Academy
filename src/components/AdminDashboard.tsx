@@ -4,20 +4,26 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   CreditCard,
   Disc,
   Eye,
+  EyeOff,
   Film,
+  Focus,
   Globe2,
+  LayoutGrid,
   Lock,
   LogOut,
   MapPin,
+  Maximize2,
   Megaphone,
   Mic,
   MicOff,
@@ -28,6 +34,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  UserCheck,
   UserPlus,
   Users,
   Video,
@@ -43,6 +50,7 @@ import {
   AuthUserAccount,
   ClassroomSettings,
   CompletedRecitation,
+  CourseCatalogItem,
   CourseConfig,
   PaymentEnrollmentRequest,
   PaymentMethod,
@@ -62,7 +70,13 @@ import { getVideoAudienceLabel } from '../utils/videoAccess';
 import { StudentProgressChart } from './StudentProgressChart';
 import { WorldCoverageMap } from './WorldCoverageMap';
 
-type AdminSectionTab = 'live' | 'progress' | 'billing' | 'videos';
+type AdminSectionTab =
+  | 'live'
+  | 'registrations'
+  | 'courses'
+  | 'progress'
+  | 'billing'
+  | 'videos';
 
 interface AdminDashboardProps {
   ustad: UstadProfile;
@@ -71,6 +85,7 @@ interface AdminDashboardProps {
   queueIds: string[];
   completedList: CompletedRecitation[];
   videos: PublishedVideo[];
+  courses: CourseCatalogItem[];
   settings: ClassroomSettings;
   goalsMap: Record<string, StudentTilawatGoal>;
   liveStampCounts: {
@@ -88,14 +103,26 @@ interface AdminDashboardProps {
   onToggleRecording: () => void;
   onSelectSurah: (surahId: number) => void;
   onSelectAyah: (ayahNum: number) => void;
+  onNextSerial: () => void;
   onPublishVideo: (video: Omit<PublishedVideo, 'id' | 'publishedAt'>) => void;
   onToggleVideoStatus: (videoId: string) => void;
   onDeleteVideo: (videoId: string) => void;
   onPreviewVideo: (video: PublishedVideo) => void;
   onUpdateSettings: (partial: Partial<ClassroomSettings>) => void;
   onSaveCourseConfig: (config: CourseConfig) => Promise<boolean>;
+  onToggleCourseActive: (courseId: string) => void;
+  onSelectActiveCourse: (course: CourseCatalogItem) => void;
+  onAddCourse: (course: Omit<CourseCatalogItem, 'id' | 'enrolledCount'>) => void;
   onApprovePayment: (paymentId: string) => Promise<void>;
   onRejectPayment: (paymentId: string) => Promise<void>;
+  onApproveStudentRegistration: (
+    id: string,
+    source: 'account' | 'payment' | 'student'
+  ) => void;
+  onRejectStudentRegistration: (
+    id: string,
+    source: 'account' | 'payment' | 'student'
+  ) => void;
   onToggleStudentMic: (studentId: string) => void;
   onToggleStudentCam: (studentId: string) => void;
   onPromoteStudent: (studentId: string) => void;
@@ -103,6 +130,10 @@ interface AdminDashboardProps {
   onUpdateStudentAyahRange: (studentId: string, start: number, end: number) => void;
   onUpdateStudentPaymentDate: (studentId: string, isoDate: string) => void;
   onToggleStudentPaidMonth: (studentId: string, monthKey: string) => void;
+  onUpdateStudentProfile?: (
+    studentId: string,
+    updates: { fullName?: string; location?: string; avatarUrl?: string }
+  ) => void;
   onMatchAllStudentsAyahs: () => void;
   onMuteAllStudents: () => void;
   onUnmuteAllStudents: () => void;
@@ -126,6 +157,7 @@ interface AdminDashboardProps {
     }>
   ) => void;
   onRemoveStudent: (studentId: string) => void;
+  onOpenFullscreenUstad?: () => void;
   onOpenLiveClassroom: () => void;
   onAdminLogout: () => void;
   isDarkMode?: boolean;
@@ -138,6 +170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   queueIds,
   completedList,
   videos,
+  courses,
   settings,
   goalsMap,
   liveStampCounts,
@@ -150,14 +183,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onToggleRecording,
   onSelectSurah,
   onSelectAyah,
+  onNextSerial,
   onPublishVideo,
   onToggleVideoStatus,
   onDeleteVideo,
   onPreviewVideo,
   onUpdateSettings,
   onSaveCourseConfig,
+  onToggleCourseActive,
+  onSelectActiveCourse,
+  onAddCourse,
   onApprovePayment,
   onRejectPayment,
+  onApproveStudentRegistration,
+  onRejectStudentRegistration,
   onToggleStudentMic,
   onToggleStudentCam,
   onPromoteStudent,
@@ -165,21 +204,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateStudentAyahRange,
   onUpdateStudentPaymentDate,
   onToggleStudentPaidMonth,
+  onUpdateStudentProfile,
   onMatchAllStudentsAyahs,
   onMuteAllStudents,
   onUnmuteAllStudents,
   onAddStudent,
   onAddMultipleStudents,
   onRemoveStudent,
+  onOpenFullscreenUstad,
   onOpenLiveClassroom,
   onAdminLogout,
   isDarkMode = false,
 }) => {
   const [activeSection, setActiveSection] = useState<AdminSectionTab>('live');
   const [showGlobalMap, setShowGlobalMap] = useState<boolean>(false);
+  const [regFilter, setRegFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [regSearch, setRegSearch] = useState<string>('');
 
   const [announcementDraft, setAnnouncementDraft] = useState(settings.announcement);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Add Course Form State
+  const [newCourseTitle, setNewCourseTitle] = useState('');
+  const [newCourseSubtitle, setNewCourseSubtitle] = useState('');
+  const [newCourseCategory, setNewCourseCategory] =
+    useState<CourseCatalogItem['category']>('Tilawat');
+  const [newCourseLevel, setNewCourseLevel] =
+    useState<CourseCatalogItem['level']>('All Levels');
+  const [newCourseSchedule, setNewCourseSchedule] = useState('Mon & Thu · 8:00 PM BST');
+  const [newCourseBdt, setNewCourseBdt] = useState(1500);
+  const [newCourseUsd, setNewCourseUsd] = useState(15);
+  const [newCourseCycle, setNewCourseCycle] =
+    useState<CourseCatalogItem['billingCycle']>('Monthly');
+  const [newCourseSurahId, setNewCourseSurahId] = useState(67);
 
   // Video Publishing State
   const [title, setTitle] = useState('Surah Al-Kawthar — Cadence & Humming Drill');
@@ -290,9 +347,209 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ).length;
   const clampedActiveAyah = Math.min(Math.max(1, activeAyah), currentSurahAyahCount);
 
+  // Unified Student Registration Overview & Approval Queue
+  const registrationRows = useMemo(() => {
+    interface RegRow {
+      id: string;
+      source: 'account' | 'payment' | 'student';
+      fullName: string;
+      email: string;
+      location: string;
+      tierLabel: string;
+      isFreePreview: boolean;
+      status: 'approved' | 'pending' | 'rejected';
+      registeredAt: string;
+      inLiveRoster: boolean;
+      trxNote?: string;
+    }
+
+    const rows: RegRow[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Pending/Recent Payment Enrollments (highest priority for review)
+    for (const pay of paymentRequests) {
+      if (pay.paymentType === 'renewal') continue;
+      const key = pay.email.trim().toLowerCase() || pay.fullName.trim().toLowerCase();
+      seenKeys.add(key);
+      const inRoster = students.some(
+        (s) => s.fullName.trim().toLowerCase() === pay.fullName.trim().toLowerCase()
+      );
+      rows.push({
+        id: pay.id,
+        source: 'payment',
+        fullName: pay.fullName,
+        email: pay.email,
+        location: pay.region.label,
+        tierLabel: `${pay.paymentMethod.toUpperCase()} · ${
+          pay.currency === 'BDT' ? `৳${pay.amount}` : `$${pay.amount}`
+        }`,
+        isFreePreview: false,
+        status: pay.status,
+        registeredAt: pay.submittedAt,
+        inLiveRoster: inRoster,
+        trxNote: `TrxID: ${pay.transactionId}`,
+      });
+    }
+
+    // 2. Registered Student Accounts
+    for (const acc of registeredAccounts) {
+      if (acc.role !== 'student') continue;
+      const emailKey = acc.email.trim().toLowerCase();
+      const nameKey = acc.fullName.trim().toLowerCase();
+      if (seenKeys.has(emailKey) || seenKeys.has(nameKey)) continue;
+      seenKeys.add(emailKey);
+      seenKeys.add(nameKey);
+
+      const matchedStudent = students.find(
+        (s) => s.id === acc.id || s.fullName.trim().toLowerCase() === nameKey
+      );
+      const tier = matchedStudent?.accessTier ?? acc.accessTier ?? 'paid';
+      const status: 'approved' | 'pending' | 'rejected' =
+        acc.approvalStatus ??
+        matchedStudent?.approvalStatus ??
+        (tier === 'free-preview' && !acc.paymentVerified ? 'pending' : 'approved');
+
+      rows.push({
+        id: acc.id,
+        source: 'account',
+        fullName: acc.fullName,
+        email: acc.email,
+        location: matchedStudent?.location ?? acc.region.label,
+        tierLabel: tier === 'free-preview' ? 'Free Preview Signup' : 'Enrolled Student',
+        isFreePreview: tier === 'free-preview',
+        status,
+        registeredAt: acc.registeredAt ?? 'Registered',
+        inLiveRoster: Boolean(matchedStudent),
+      });
+    }
+
+    // 3. Any live roster students not listed above
+    for (const st of students) {
+      const nameKey = st.fullName.trim().toLowerCase();
+      if (seenKeys.has(nameKey)) continue;
+      seenKeys.add(nameKey);
+      const tier = st.accessTier ?? 'paid';
+      rows.push({
+        id: st.id,
+        source: 'student',
+        fullName: st.fullName,
+        email: `${st.name.toLowerCase()}@moktabacademy.org`,
+        location: st.location,
+        tierLabel: tier === 'free-preview' ? 'Free Preview' : 'Enrolled Student',
+        isFreePreview: tier === 'free-preview',
+        status: st.approvalStatus ?? 'approved',
+        registeredAt: st.lastPaymentDate ? `Paid ${st.lastPaymentDate}` : 'Active Roster',
+        inLiveRoster: true,
+      });
+    }
+
+    const order: Record<'pending' | 'approved' | 'rejected', number> = {
+      pending: 0,
+      approved: 1,
+      rejected: 2,
+    };
+    return rows.sort((a, b) => order[a.status] - order[b.status]);
+  }, [paymentRequests, registeredAccounts, students]);
+
+  const regStats = useMemo(() => {
+    const total = registrationRows.length;
+    const approved = registrationRows.filter((r) => r.status === 'approved').length;
+    const pending = registrationRows.filter((r) => r.status === 'pending').length;
+    const freePreview = registrationRows.filter((r) => r.isFreePreview).length;
+    return { total, approved, pending, freePreview };
+  }, [registrationRows]);
+
+  const filteredRegistrationRows = useMemo(() => {
+    const q = regSearch.trim().toLowerCase();
+    return registrationRows.filter((row) => {
+      if (regFilter !== 'all' && row.status !== regFilter) return false;
+      if (
+        q &&
+        !row.fullName.toLowerCase().includes(q) &&
+        !row.email.toLowerCase().includes(q) &&
+        !row.location.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [registrationRows, regFilter, regSearch]);
+
   const showFlash = (msg: string) => {
     setStatusNotice(msg);
     setTimeout(() => setStatusNotice(null), 3200);
+  };
+
+  const queuedStudents = useMemo(
+    () =>
+      queueIds
+        .map((id) => students.find((s) => s.id === id))
+        .filter((s): s is StudentParticipant => Boolean(s)),
+    [queueIds, students]
+  );
+
+  const handleUstadPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showFlash('Please select a valid image file (PNG, JPG, WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      showFlash('Ustad profile photo must be 4 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateUstadProfile({ avatarUrl: reader.result });
+        showFlash('Ustad profile photo updated across MoktabAcademy.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleStudentRowPhotoUpload = (
+    studentId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUpdateStudentProfile) return;
+    if (!file.type.startsWith('image/') || file.size > 4 * 1024 * 1024) {
+      showFlash('Please select an image file under 4 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateStudentProfile(studentId, { avatarUrl: reader.result });
+        showFlash('Student profile picture updated.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreateCourse = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCourseTitle.trim()) return;
+    onAddCourse({
+      title: newCourseTitle.trim(),
+      subtitle:
+        newCourseSubtitle.trim() ||
+        'Guided live Tajweed, tilawat & memorization check with Ustad.',
+      category: newCourseCategory,
+      level: newCourseLevel,
+      schedule: newCourseSchedule.trim() || 'Flexible Weekly Schedule',
+      priceBdt: Math.max(0, newCourseBdt),
+      priceUsd: Math.max(0, newCourseUsd),
+      billingCycle: newCourseCycle,
+      featuredSurahId: newCourseSurahId,
+      instructorName: ustad.name,
+      isActive: true,
+    });
+    setNewCourseTitle('');
+    setNewCourseSubtitle('');
+    showFlash('New course added to MoktabAcademy All Courses grid.');
   };
 
   const handleToggleCandidate = (id: string) => {
@@ -410,7 +667,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   return (
     <div className="w-full max-w-[1520px] mx-auto px-3 sm:px-4 lg:px-6 pt-5 pb-6 flex flex-col gap-5">
       {/* 1. Compact Admin Studio Header */}
-      <section className="surface-3d rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-emerald-950 via-emerald-900 to-emerald-950 text-white border border-amber-400/30 shadow-[0_18px_36px_-14px_rgba(6,78,59,0.5)]">
+      <section className="surface-3d-emerald rounded-2xl p-4 sm:p-5 bg-emerald-950 bg-gradient-to-r from-emerald-950 via-emerald-900 to-emerald-950 text-white border border-amber-400/30 shadow-[0_18px_36px_-14px_rgba(6,78,59,0.5)]">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5 min-w-0">
             <div className="w-14 h-14 rounded-2xl overflow-hidden ring-2 ring-amber-400/70 shadow-lg shrink-0 bg-slate-900">
@@ -509,19 +766,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* 2. Simple Section Navigation Tabs */}
       <nav
         aria-label="Admin dashboard sections"
-        className="surface-3d rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+        className="surface-3d rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5"
       >
         {(
           [
             {
               id: 'live',
-              label: 'Live Class & Quran Control',
+              label: 'Live Class & Quran',
               icon: BookOpen,
               badge: `${students.length} Live`,
             },
             {
+              id: 'registrations',
+              label: 'Registrations',
+              icon: UserCheck,
+              badge:
+                regStats.pending > 0
+                  ? `${regStats.pending} Pending`
+                  : `${regStats.total} Total`,
+            },
+            {
+              id: 'courses',
+              label: 'All Courses',
+              icon: LayoutGrid,
+              badge: `${courses.filter((c) => c.isActive).length}/${courses.length}`,
+            },
+            {
               id: 'progress',
-              label: 'Progress & Global Map',
+              label: 'Progress & Map',
               icon: BarChart3,
               badge: `${completedList.length} Turns`,
             },
@@ -569,9 +841,135 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         })}
       </nav>
 
-      {/* SECTION 1 (DEFAULT): LIVE CLASS, SURAH/AYAH CONTROL & DIRECT STUDENT ADD */}
+      {/* Compact Registration Overview Quick Banner on Live Tab */}
+      {activeSection === 'live' && regStats.pending > 0 && (
+        <div className="rounded-2xl px-4 py-3 bg-amber-50 dark:bg-amber-950/45 border border-amber-300/80 dark:border-amber-500/35 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-amber-950 dark:text-amber-100">
+            <UserCheck className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong>Registration Overview:</strong>{' '}
+              <span className="font-mono-tabular">{regStats.pending}</span> student registration
+              {regStats.pending === 1 ? '' : 's'} awaiting Ustad approval ({regStats.approved} approved · {regStats.total} total registered)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSection('registrations')}
+            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-emerald-950 font-bold text-xs flex items-center gap-1.5 shrink-0 transition-colors"
+          >
+            <span>Review &amp; Approve Students</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* SECTION 1 (DEFAULT): LIVE CLASS ROW, SURAH/AYAH & MEMORIZATION CONTROL */}
       {activeSection === 'live' && (
         <div className="flex flex-col gap-5">
+          {/* Live Classroom Row & Next Person Control Strip */}
+          <section className="rounded-2xl p-4 bg-gradient-to-r from-emerald-950 via-emerald-900 to-emerald-950 text-white border border-amber-400/30 shadow-md flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold flex items-center gap-2 text-amber-200">
+                  <Users className="w-4 h-4 text-amber-300" />
+                  <span>Live Classroom Recitation Row ({queuedStudents.length} In Row)</span>
+                </h2>
+                <p className="text-[11px] text-emerald-100/85 mt-0.5">
+                  Students lined up in sequence — click any student to spotlight or press Next Person to advance the row
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenFullscreenUstad && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullscreenUstad}
+                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white flex items-center gap-1.5"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Full Screen Ustad</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onNextSerial}
+                  disabled={queuedStudents.length === 0}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold flex items-center gap-1.5 shadow-md disabled:opacity-45"
+                >
+                  <span>Next Person in Row</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {queuedStudents.length > 0 ? (
+              <div className="flex items-center gap-2.5 overflow-x-auto pb-1 thin-scrollbar">
+                {queuedStudents.map((st, idx) => {
+                  const isLive = idx === 0;
+                  const isNext = idx === 1;
+                  return (
+                    <div
+                      key={st.id}
+                      className={`rounded-xl px-3 py-2 border flex items-center gap-2.5 shrink-0 ${
+                        isLive
+                          ? 'bg-emerald-700 border-amber-400 text-white shadow-sm'
+                          : isNext
+                          ? 'bg-white/15 border-amber-300/40 text-amber-100'
+                          : 'bg-white/5 border-white/15 text-emerald-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPromoteStudent(st.id)}
+                        className="flex items-center gap-2 text-left"
+                        title={isLive ? 'Currently reciting' : `Move ${st.fullName} to #1`}
+                      >
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono-tabular ${
+                            isLive
+                              ? 'bg-amber-400 text-emerald-950'
+                              : 'bg-black/30 text-amber-200'
+                          }`}
+                        >
+                          #{idx + 1}
+                        </span>
+                        <div>
+                          <p className="text-xs font-bold whitespace-nowrap">{st.fullName}</p>
+                          <p className="text-[10px] opacity-80">
+                            {isLive
+                              ? 'Reciting Now'
+                              : isNext
+                              ? 'Up Next'
+                              : `Ayah ${st.targetAyahStart}–${st.targetAyahEnd}`}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleStudentMic(st.id)}
+                        className={`p-1.5 rounded-lg border ${
+                          st.isMuted
+                            ? 'bg-red-500/20 border-red-400/40 text-rose-200'
+                            : 'bg-emerald-500/20 border-emerald-300/40 text-emerald-100'
+                        }`}
+                        title={st.isMuted ? 'Unmute student' : 'Mute student'}
+                      >
+                        {st.isMuted ? (
+                          <MicOff className="w-3 h-3" />
+                        ) : (
+                          <Mic className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-emerald-200/80">
+                Queue is empty. Add or queue students from the roster below.
+              </p>
+            )}
+          </section>
+
           {/* Top Row: Surah & Ayah Control (7 cols) + Direct Student Add Option Grid (5 cols) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Live Surah, Ayah & Classroom Control */}
@@ -654,6 +1052,80 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
+                </div>
+              </div>
+
+              {/* Student Memorization Verification Display Mode */}
+              <div className="rounded-xl p-3 bg-[#FAF8F5] dark:bg-[#081511] border border-amber-900/15 dark:border-amber-400/20 flex flex-wrap items-center justify-between gap-2.5">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                    <Focus className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>Student Memorization Check Mode</span>
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    If a student gets stuck on any Ayah, isolate that specific Ayah or show the whole Surah
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center p-0.5 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ quranViewMode: 'whole-surah' });
+                        showFlash('Student Dashboard & Mushaf now show the Whole Surah.');
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                        (settings.quranViewMode ?? 'whole-surah') === 'whole-surah'
+                          ? 'bg-emerald-800 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Whole Surah
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ quranViewMode: 'single-ayah' });
+                        showFlash(
+                          `Student view isolated to Ayah #${clampedActiveAyah} for stuck-help recall.`
+                        );
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                        settings.quranViewMode === 'single-ayah'
+                          ? 'bg-amber-500 text-emerald-950 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Only Ayah #{clampedActiveAyah} (Stuck Help)
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        hideTranslationForMemorization:
+                          !settings.hideTranslationForMemorization,
+                      })
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 ${
+                      settings.hideTranslationForMemorization
+                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border-amber-400/50'
+                        : 'bg-white dark:bg-[#0D211B] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-400/20'
+                    }`}
+                  >
+                    {settings.hideTranslationForMemorization ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {settings.hideTranslationForMemorization
+                        ? 'Meaning Hidden (Test)'
+                        : 'Hide Meaning'}
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -1067,20 +1539,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="hover:bg-emerald-950/[0.02] dark:hover:bg-emerald-400/[0.04]"
                       >
                         <td className="py-3 px-3.5">
-                          <div className="flex items-center gap-1.5">
-                            <p className="font-semibold text-slate-900 dark:text-slate-100">
-                              {student.fullName}
-                            </p>
-                            {accessTier === 'free-preview' && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[9px] font-bold uppercase">
-                                Free Preview
-                              </span>
-                            )}
+                          <div className="flex items-center gap-2.5">
+                            <div className="relative w-9 h-9 rounded-xl overflow-hidden bg-emerald-900 text-amber-200 border border-amber-400/40 shrink-0 flex items-center justify-center font-bold text-xs">
+                              {student.avatarUrl ? (
+                                <img
+                                  src={student.avatarUrl}
+                                  alt={student.fullName}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span>{student.name.charAt(0)}</span>
+                              )}
+                              {onUpdateStudentProfile && (
+                                <label
+                                  title={`Upload photo for ${student.fullName}`}
+                                  className="absolute inset-0 bg-black/50 opacity-0 hover:opacity-100 flex items-center justify-center cursor-pointer transition-opacity"
+                                >
+                                  <Camera className="w-3.5 h-3.5 text-white" />
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) =>
+                                      handleStudentRowPhotoUpload(student.id, e)
+                                    }
+                                    className="hidden"
+                                  />
+                                </label>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                  {student.fullName}
+                                </p>
+                                {accessTier === 'free-preview' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[9px] font-bold uppercase">
+                                    Free Preview
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                <MapPin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                <span>{student.location}</span>
+                              </p>
+                            </div>
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                            <span>{student.location}</span>
-                          </p>
                         </td>
 
                         <td className="py-3 px-2.5">
@@ -1288,10 +1791,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </section>
 
-          {/* Compact Ustad Profile & Mic/Cam Quick Bar */}
-          <section className="surface-3d rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-20 aspect-video rounded-xl overflow-hidden bg-slate-950 border border-amber-500/40 shrink-0">
+          {/* Compact Ustad Profile, Photo Upload & Mic/Cam Quick Bar */}
+          <section className="surface-3d rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 min-w-0 flex-1">
+              <div className="w-16 h-16 rounded-2xl overflow-hidden bg-slate-950 border border-amber-500/50 shrink-0">
                 <img
                   src={ustad.avatarUrl}
                   alt={ustad.name}
@@ -1299,25 +1802,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="w-full h-full object-cover object-[center_58%]"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1">
+              <label className="btn-3d-tactile px-3 py-2 rounded-xl text-xs font-semibold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5 cursor-pointer shrink-0">
+                <Camera className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Upload Ustad Photo</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUstadPhotoUpload}
+                  className="hidden"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 flex-1 min-w-[220px]">
                 <input
                   type="text"
                   value={ustad.name}
                   onChange={(e) => onUpdateUstadProfile({ name: e.target.value })}
                   aria-label="Ustad Display Name"
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
                 />
                 <input
                   type="text"
                   value={ustad.title}
                   onChange={(e) => onUpdateUstadProfile({ title: e.target.value })}
                   aria-label="Ustad Title"
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onOpenFullscreenUstad && (
+                <button
+                  type="button"
+                  onClick={onOpenFullscreenUstad}
+                  className="btn-3d-emerald px-3 py-1.5 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Full Screen Video</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onUpdateUstadProfile({ isMuted: !ustad.isMuted })}
@@ -1349,6 +1872,445 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span>{ustad.isCameraOn ? 'Camera On' : 'Camera Off'}</span>
               </button>
             </div>
+          </section>
+        </div>
+      )}
+
+      {/* SECTION 1B: STUDENT REGISTRATION OVERVIEW & APPROVALS */}
+      {activeSection === 'registrations' && (
+        <div className="flex flex-col gap-5">
+          {/* Registration Overview KPI Strip */}
+          <section
+            aria-label="Registration Overview"
+            className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
+          >
+            <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Total Registrations
+                </span>
+                <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              </div>
+              <p className="text-2xl font-bold font-mono-tabular text-emerald-950 dark:text-emerald-100">
+                {regStats.total}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                All enrolled &amp; signed-up students
+              </p>
+            </div>
+
+            <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Approved Students
+                </span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p className="text-2xl font-bold font-mono-tabular text-emerald-800 dark:text-emerald-300">
+                {regStats.approved}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Verified for live classroom access
+              </p>
+            </div>
+
+            <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Pending Approval
+                </span>
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              </div>
+              <p className="text-2xl font-bold font-mono-tabular text-amber-700 dark:text-amber-300">
+                {regStats.pending}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Awaiting Ustad verification
+              </p>
+            </div>
+
+            <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Free Preview Tier
+                </span>
+                <Eye className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+              </div>
+              <p className="text-2xl font-bold font-mono-tabular text-emerald-950 dark:text-emerald-100">
+                {regStats.freePreview}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Unpaid preview accounts
+              </p>
+            </div>
+          </section>
+
+          {/* Student Approval Queue & Directory */}
+          <section className="surface-3d rounded-2xl p-5 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-emerald-950 dark:text-emerald-100 flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>Student Registration Overview &amp; Approval</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Review new student signups and payment enrollments, and approve or reject classroom admission
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={regSearch}
+                    onChange={(e) => setRegSearch(e.target.value)}
+                    placeholder="Search student, email, region..."
+                    className="pl-8 pr-3 py-1.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20">
+                  {(['all', 'pending', 'approved', 'rejected'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setRegFilter(f)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize transition-colors ${
+                        regFilter === f
+                          ? 'bg-emerald-900 dark:bg-emerald-700 text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {filteredRegistrationRows.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-emerald-400/20 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                No student registrations match this filter.
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 dark:border-emerald-400/20 overflow-x-auto bg-white dark:bg-[#081511]">
+                <table className="w-full text-left border-collapse min-w-[780px]">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-[#0C1D17] border-b border-slate-200 dark:border-emerald-400/15 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-3.5">Student &amp; Email</th>
+                      <th className="py-2.5 px-2.5">Region</th>
+                      <th className="py-2.5 px-2.5">Plan / Verification</th>
+                      <th className="py-2.5 px-2.5">Status</th>
+                      <th className="py-2.5 px-3.5 text-right">Approval Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-emerald-400/10 text-xs">
+                    {filteredRegistrationRows.map((row) => (
+                      <tr
+                        key={`${row.source}-${row.id}`}
+                        className="hover:bg-emerald-950/[0.02] dark:hover:bg-emerald-400/[0.04]"
+                      >
+                        <td className="py-3 px-3.5">
+                          <p className="font-bold text-slate-900 dark:text-slate-100">
+                            {row.fullName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {row.email}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-2.5 text-slate-700 dark:text-slate-300">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>{row.location}</span>
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-2.5">
+                          <p className="font-semibold text-emerald-950 dark:text-emerald-200">
+                            {row.tierLabel}
+                          </p>
+                          <p className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                            {row.trxNote ? `${row.trxNote} · ` : ''}
+                            {row.registeredAt}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-2.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                              row.status === 'approved'
+                                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                                : row.status === 'rejected'
+                                ? 'bg-red-100 dark:bg-rose-950 text-red-800 dark:text-rose-300'
+                                : 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300'
+                            }`}
+                          >
+                            {row.status === 'approved'
+                              ? 'Approved'
+                              : row.status === 'rejected'
+                              ? 'Rejected'
+                              : 'Pending Approval'}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {row.status !== 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onApproveStudentRegistration(row.id, row.source);
+                                  showFlash(
+                                    `Approved ${row.fullName} for full MoktabAcademy classroom access.`
+                                  );
+                                }}
+                                className="btn-3d-emerald px-3 py-1.5 rounded-lg text-[11px] font-bold text-white flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Approve Student</span>
+                              </button>
+                            )}
+                            {row.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onRejectStudentRegistration(row.id, row.source);
+                                  showFlash(`Updated ${row.fullName} status to Rejected.`);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-rose-950/50 hover:bg-red-100 dark:hover:bg-rose-900/60 border border-red-200 dark:border-rose-500/35 text-red-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>{row.status === 'approved' ? 'Pause' : 'Reject'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SECTION 2: ALL COURSES MANAGEMENT & GRID */}
+      {activeSection === 'courses' && (
+        <div className="flex flex-col gap-5">
+          <section className="surface-3d rounded-2xl p-5 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-emerald-950 dark:text-emerald-100 flex items-center gap-2">
+                  <LayoutGrid className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span>All MoktabAcademy Courses ({courses.length})</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Activate a course for your live circle or add new Tajweed, Hifz, and Qaida courses
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                Active Course: <strong>{courseConfig.courseTitle}</strong>
+              </span>
+            </div>
+
+            {/* Courses Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {courses.map((course) => {
+                const isCurrentActive =
+                  course.title.toLowerCase() === courseConfig.courseTitle.toLowerCase();
+                const surahMeta = SURAH_CATALOG.find(
+                  (s) => s.id === course.featuredSurahId
+                );
+                return (
+                  <div
+                    key={course.id}
+                    className={`rounded-2xl p-4 border flex flex-col justify-between gap-3 transition-all ${
+                      isCurrentActive
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/60 border-amber-400/70 shadow-sm'
+                        : 'bg-white dark:bg-[#081511] border-slate-200 dark:border-emerald-400/20'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 text-[10px] font-bold uppercase">
+                          {course.category} · {course.level}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                            course.isActive
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {course.isActive ? 'Open' : 'Paused'}
+                        </span>
+                      </div>
+
+                      <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-100">
+                        {course.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">
+                        {course.subtitle}
+                      </p>
+                      <div className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                        <p>
+                          Focus:{' '}
+                          <strong className="text-emerald-900 dark:text-emerald-200">
+                            {surahMeta ? `${surahMeta.id}. ${surahMeta.name}` : 'Selected Surah'}
+                          </strong>
+                        </p>
+                        <p>Schedule: {course.schedule}</p>
+                        <p className="font-mono-tabular font-bold text-amber-800 dark:text-amber-300">
+                          ৳{course.priceBdt} BDT / ${course.priceUsd} USD · {course.billingCycle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-slate-100 dark:border-emerald-400/15 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectActiveCourse(course);
+                          showFlash(
+                            `Switched active live course to "${course.title}" and synced its Surah.`
+                          );
+                        }}
+                        className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold ${
+                          isCurrentActive
+                            ? 'bg-amber-500 text-emerald-950'
+                            : 'btn-3d-emerald text-white'
+                        }`}
+                      >
+                        {isCurrentActive ? 'Active Live Course' : 'Set Active Live'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleCourseActive(course.id)}
+                        className="btn-3d-tactile px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        {course.isActive ? 'Pause' : 'Enable'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add New Course Form */}
+            <form
+              onSubmit={handleCreateCourse}
+              className="rounded-2xl p-4 bg-[#FAF8F5] dark:bg-[#081511] border border-amber-900/15 dark:border-amber-400/20 flex flex-col gap-3"
+            >
+              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Add New Course to All Courses Grid</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={newCourseTitle}
+                  onChange={(e) => setNewCourseTitle(e.target.value)}
+                  placeholder="Course title (e.g., Juz Amma Hifz Intensive)"
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <select
+                  value={newCourseCategory}
+                  onChange={(e) =>
+                    setNewCourseCategory(
+                      e.target.value as CourseCatalogItem['category']
+                    )
+                  }
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Tilawat">Tilawat</option>
+                  <option value="Hifz">Hifz</option>
+                  <option value="Tajweed">Tajweed</option>
+                  <option value="Qaida">Qaida</option>
+                  <option value="Maqam">Maqam</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <input
+                  type="text"
+                  value={newCourseSubtitle}
+                  onChange={(e) => setNewCourseSubtitle(e.target.value)}
+                  placeholder="Short description..."
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <select
+                  value={newCourseSurahId}
+                  onChange={(e) => setNewCourseSurahId(Number(e.target.value))}
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {SURAH_CATALOG.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Surah {s.id}. {s.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={newCourseLevel}
+                  onChange={(e) =>
+                    setNewCourseLevel(e.target.value as CourseCatalogItem['level'])
+                  }
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Beginner">Beginner</option>
+                  <option value="Intermediate">Intermediate</option>
+                  <option value="Advanced">Advanced</option>
+                  <option value="All Levels">All Levels</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-center">
+                <input
+                  type="text"
+                  value={newCourseSchedule}
+                  onChange={(e) => setNewCourseSchedule(e.target.value)}
+                  placeholder="Schedule"
+                  className="col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={newCourseBdt}
+                  onChange={(e) => setNewCourseBdt(Math.max(0, Number(e.target.value) || 0))}
+                  placeholder="BDT ৳"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={newCourseUsd}
+                  onChange={(e) => setNewCourseUsd(Math.max(0, Number(e.target.value) || 0))}
+                  placeholder="USD $"
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
+                />
+                <select
+                  value={newCourseCycle}
+                  onChange={(e) =>
+                    setNewCourseCycle(
+                      e.target.value === 'Full Course' ? 'Full Course' : 'Monthly'
+                    )
+                  }
+                  className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D211B] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Monthly">Monthly</option>
+                  <option value="Full Course">Full Course</option>
+                </select>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="btn-3d-emerald px-4 py-2 rounded-xl text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Course</span>
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

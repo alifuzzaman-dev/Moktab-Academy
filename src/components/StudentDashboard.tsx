@@ -2,34 +2,37 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Award,
   BookOpen,
   CalendarClock,
+  Camera,
   Check,
-  CheckCircle2,
   CreditCard,
+  EyeOff,
   Film,
+  Focus,
   Hand,
+  LayoutGrid,
   ListOrdered,
   Loader2,
   Lock,
   MapPin,
+  Maximize2,
   Mic,
   MicOff,
   Minus,
+  Pencil,
   Play,
   Plus,
   Sparkles,
-  Trophy,
   Unlock,
   Video,
+  X,
 } from 'lucide-react';
 import { SurahCatalogItem } from '../data/surahCatalog';
 import {
   AuthUserAccount,
   CompletedRecitation,
   CourseConfig,
-  FeedbackNotification,
   PaymentEnrollmentRequest,
   PublishedVideo,
   StudentParticipant,
@@ -61,12 +64,13 @@ interface StudentDashboardProps {
   completedList: CompletedRecitation[];
   goalsMap: Record<string, StudentTilawatGoal>;
   publishedVideos: PublishedVideo[];
-  latestFeedback: FeedbackNotification | null;
   courseConfig: CourseConfig;
   selectedSurah: SurahData;
   surahCatalog: SurahCatalogItem[];
   isLoadingSurah?: boolean;
   studentQuranLocked: boolean;
+  quranViewMode?: 'whole-surah' | 'single-ayah';
+  hideTranslationForMemorization?: boolean;
   activeAyah: number;
   translationLang: TranslationLang;
   tajweedEnabled: boolean;
@@ -94,8 +98,14 @@ interface StudentDashboardProps {
     enrollment: PaymentEnrollmentRequest,
     enrolledImmediately: boolean
   ) => void;
+  onUpdateStudentProfile?: (
+    studentId: string,
+    updates: { fullName: string; location: string; avatarUrl?: string }
+  ) => void;
   onOpenAuthModal: () => void;
   onOpenEnrollUpgrade?: () => void;
+  onOpenCoursesModal?: () => void;
+  onOpenFullscreenUstad?: () => void;
   onOpenLiveClassroom: () => void;
   onOpenSurahInMushaf: (surahId: number) => void;
   onPreviewVideo: (video: PublishedVideo) => void;
@@ -118,12 +128,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   completedList,
   goalsMap,
   publishedVideos,
-  latestFeedback,
   courseConfig,
   selectedSurah,
   surahCatalog,
   isLoadingSurah = false,
   studentQuranLocked,
+  quranViewMode = 'whole-surah',
+  hideTranslationForMemorization = false,
   activeAyah,
   translationLang,
   tajweedEnabled,
@@ -139,8 +150,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onToggleTajweed,
   onChangeFontScale,
   onRenewalSubmitted,
+  onUpdateStudentProfile,
   onOpenAuthModal,
   onOpenEnrollUpgrade,
+  onOpenCoursesModal,
+  onOpenFullscreenUstad,
   onOpenLiveClassroom,
   onOpenSurahInMushaf,
   onPreviewVideo,
@@ -156,6 +170,42 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const student =
     students.find((s) => s.id === previewStudentId) ?? students[0];
   const accessTier = student.accessTier ?? 'paid';
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState(student.fullName);
+  const [profileLocationDraft, setProfileLocationDraft] = useState(student.location);
+  const [profileAvatarDraft, setProfileAvatarDraft] = useState<string | undefined>(
+    student.avatarUrl
+  );
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProfileNameDraft(student.fullName);
+    setProfileLocationDraft(student.location);
+    setProfileAvatarDraft(student.avatarUrl);
+    setProfileError(null);
+  }, [student.id, student.fullName, student.location, student.avatarUrl]);
+
+  const handleStudentPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setProfileError('Please choose an image file (PNG, JPG, WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setProfileError('Image must be 4 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setProfileAvatarDraft(reader.result);
+        setProfileError(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const paymentSummary = useMemo(
     () =>
@@ -236,17 +286,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     Math.round((totalLogged / Math.max(1, goal.dailyTarget)) * 100)
   );
 
-  const rank = useMemo(() => {
-    const sorted = [...students].sort((a, b) => {
-      const ga = goalsMap[a.id];
-      const gb = goalsMap[b.id];
-      const pa = (ga?.memorizedCount ?? 0) * 2 + (ga?.reviewedCount ?? 0);
-      const pb = (gb?.memorizedCount ?? 0) * 2 + (gb?.reviewedCount ?? 0);
-      return pb - pa;
-    });
-    return sorted.findIndex((s) => s.id === student.id) + 1;
-  }, [students, goalsMap, student.id]);
-
   const studentCompletions = useMemo(
     () => completedList.filter((item) => item.studentId === student.id),
     [completedList, student.id]
@@ -279,7 +318,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   return (
     <div className="w-full max-w-[1520px] mx-auto px-3 sm:px-4 lg:px-6 pt-5 pb-6 flex flex-col gap-5">
       {/* 1. Student Dashboard Hero Profile & Quick Actions */}
-      <section className="surface-3d rounded-2xl p-5 bg-gradient-to-br from-emerald-950 via-emerald-900 to-emerald-950 text-white border border-amber-400/25 shadow-[0_18px_36px_-14px_rgba(6,78,59,0.5)]">
+      <section className="surface-3d-emerald rounded-2xl p-5 bg-emerald-950 bg-gradient-to-br from-emerald-950 via-emerald-900 to-emerald-950 text-white border border-amber-400/25 shadow-[0_18px_36px_-14px_rgba(6,78,59,0.5)]">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-4 min-w-0">
             <div className="w-14 h-14 rounded-2xl overflow-hidden ring-2 ring-amber-400/60 shadow-lg shrink-0 bg-emerald-900">
@@ -325,7 +364,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
 
           {/* Student Switcher & Primary Navigation Actions */}
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <select
               aria-label="Select student dashboard profile"
               value={student.id}
@@ -340,13 +379,35 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               ))}
             </select>
 
+            {onUpdateStudentProfile && (
+              <button
+                type="button"
+                onClick={() => setEditingProfile((prev) => !prev)}
+                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5 text-amber-300" />
+                <span>{editingProfile ? 'Close Editor' : 'Edit Profile & Photo'}</span>
+              </button>
+            )}
+
+            {onOpenCoursesModal && (
+              <button
+                type="button"
+                onClick={onOpenCoursesModal}
+                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-amber-300" />
+                <span>All Courses</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenAuthModal}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors"
             >
               <MapPin className="w-3.5 h-3.5 text-amber-300" />
-              <span>Change Region</span>
+              <span>Region</span>
             </button>
 
             <button
@@ -360,6 +421,83 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Inline Student Profile Picture & Details Editor */}
+        {editingProfile && onUpdateStudentProfile && (
+          <div className="mt-4 pt-4 border-t border-white/15 flex flex-col gap-3">
+            {profileError && (
+              <p className="text-xs text-rose-200 bg-rose-950/70 px-3 py-1.5 rounded-lg border border-rose-400/30">
+                {profileError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="w-14 h-14 rounded-2xl overflow-hidden ring-2 ring-amber-400/70 bg-emerald-900 shrink-0 flex items-center justify-center text-lg font-bold text-amber-200">
+                {profileAvatarDraft ? (
+                  <img
+                    src={profileAvatarDraft}
+                    alt={profileNameDraft}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>{student.name.charAt(0)}</span>
+                )}
+              </div>
+
+              <label className="px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer shrink-0">
+                <Camera className="w-3.5 h-3.5 text-amber-300" />
+                <span>Upload Profile Picture</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleStudentPhotoUpload}
+                  className="hidden"
+                />
+              </label>
+
+              <input
+                type="text"
+                value={profileNameDraft}
+                onChange={(e) => setProfileNameDraft(e.target.value)}
+                placeholder="Full Name"
+                aria-label="Student full name"
+                className="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-black/25 border border-white/20 text-xs text-white placeholder:text-emerald-200/60"
+              />
+              <input
+                type="text"
+                value={profileLocationDraft}
+                onChange={(e) => setProfileLocationDraft(e.target.value)}
+                placeholder="City, Country"
+                aria-label="Student city and country"
+                className="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-black/25 border border-white/20 text-xs text-white placeholder:text-emerald-200/60"
+              />
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateStudentProfile(student.id, {
+                      fullName: profileNameDraft.trim() || student.fullName,
+                      location: profileLocationDraft.trim() || student.location,
+                      avatarUrl: profileAvatarDraft,
+                    });
+                    setEditingProfile(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold"
+                >
+                  Save Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingProfile(false)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
+                  aria-label="Cancel profile editing"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 1B. Tuition, 1-Month Payment Cycle & Monthly Track */}
@@ -525,7 +663,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       </section>
 
       {/* 2. Student Key Metrics Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         {/* Serial Turn Status */}
         <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between">
@@ -587,27 +725,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               style={{ width: `${progressPct}%` }}
             />
           </div>
-        </div>
-
-        {/* Class Leaderboard Rank */}
-        <div className="surface-3d rounded-2xl p-4 flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Class Standing
-            </span>
-            <Trophy className="w-4 h-4 text-amber-500 dark:text-amber-400" />
-          </div>
-          <div>
-            <p className="text-xl font-bold font-mono-tabular text-emerald-950 dark:text-emerald-100">
-              Rank #{rank}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {goal.memorizedCount * 2 + goal.reviewedCount} Tilawat points today
-            </p>
-          </div>
-          <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-            Out of {students.length} students
-          </span>
         </div>
 
         {/* Audio & Recitation Completions */}
@@ -674,6 +791,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </>
                     )}
                   </span>
+                  {quranViewMode === 'single-ayah' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-amber-500 text-emerald-950">
+                      <Focus className="w-3 h-3" />
+                      <span>Focus: Ayah #{matchedActiveAyah}</span>
+                    </span>
+                  )}
+                  {hideTranslationForMemorization && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-800 text-amber-200">
+                      <EyeOff className="w-3 h-3" />
+                      <span>Memorization Test</span>
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {selectedSurah.meaning} · {surahAyahCount} Ayahs · Active Focus:{' '}
@@ -797,7 +926,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
             {/* Verses Stream Matched to Selected Surah */}
             <div className="mushaf-book-container rounded-2xl p-4 sm:p-5">
-              {selectedSurah.id !== 1 && selectedSurah.id !== 9 && (
+              {quranViewMode === 'single-ayah' && (
+                <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-500/40 text-xs font-semibold text-amber-950 dark:text-amber-200">
+                  Memorization Help: Ustad is displaying only <strong>Ayah {matchedActiveAyah}</strong> for focused recall.
+                </div>
+              )}
+
+              {selectedSurah.id !== 1 && selectedSurah.id !== 9 && quranViewMode !== 'single-ayah' && (
                 <p
                   dir="rtl"
                   className="font-quran text-center text-xl sm:text-2xl text-emerald-950 dark:text-amber-100 pb-3 mb-3 border-b border-amber-800/15 dark:border-amber-400/20"
@@ -813,7 +948,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               ) : (
                 <div className="flex flex-col gap-3 max-h-[360px] overflow-y-auto pr-1 thin-scrollbar">
-                  {selectedSurah.ayahs.map((ayah) => {
+                  {(quranViewMode === 'single-ayah'
+                    ? selectedSurah.ayahs.filter((a) => a.number === matchedActiveAyah)
+                    : selectedSurah.ayahs
+                  ).map((ayah) => {
                     const isFocused = ayah.number === matchedActiveAyah;
                     const isAssigned =
                       ayah.number >= clampedStartAyah &&
@@ -887,11 +1025,17 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         </p>
 
                         {translationLang !== 'none' && (
-                          <p className="mt-2 pt-2 border-t border-amber-900/10 dark:border-amber-400/15 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                            {translationLang === 'en'
-                              ? ayah.translationEn
-                              : ayah.translationBn}
-                          </p>
+                          hideTranslationForMemorization ? (
+                            <p className="mt-2 pt-2 border-t border-amber-900/10 dark:border-amber-400/15 text-[11px] italic text-amber-800 dark:text-amber-300">
+                              Memorization Test Active — Meaning hidden by Ustad
+                            </p>
+                          ) : (
+                            <p className="mt-2 pt-2 border-t border-amber-900/10 dark:border-amber-400/15 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                              {translationLang === 'en'
+                                ? ayah.translationEn
+                                : ayah.translationBn}
+                            </p>
+                          )
                         )}
                       </div>
                     );
@@ -925,9 +1069,22 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   </p>
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-400/25 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
-                {accessibleVideos.length} Unlocked · {lockedVideos.length} Locked
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-400/25 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                  {accessibleVideos.length} Unlocked · {lockedVideos.length} Locked
+                </span>
+                {onOpenFullscreenUstad && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullscreenUstad}
+                    className="btn-3d-emerald px-2.5 py-1 rounded-lg text-[11px] font-bold text-white flex items-center gap-1"
+                    title="Watch Ustad entire screen for full concentration"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Full Screen</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {featuredVideo ? (
@@ -1070,71 +1227,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
             )}
           </section>
-
-          {/* Latest Ustad Tajweed Feedback & Completed History */}
-          <section className="surface-3d rounded-2xl p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-emerald-950 dark:text-emerald-100 flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                <span>Tajweed Feedback &amp; Completed Recitations</span>
-              </h2>
-              <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                {completedList.length} Session Logs
-              </span>
-            </div>
-
-            {latestFeedback && (
-              <div className="rounded-xl p-3.5 bg-emerald-950 dark:bg-emerald-950/90 border border-emerald-400/20 text-white flex items-start gap-3">
-                <Sparkles className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-amber-300">
-                    Latest Live Stamp ({latestFeedback.recipientName} · Ayah{' '}
-                    {latestFeedback.ayahNumber})
-                  </p>
-                  <p className="text-sm font-bold mt-0.5">
-                    {latestFeedback.stamp.label}
-                  </p>
-                  <p className="text-xs text-emerald-100 mt-0.5">
-                    {latestFeedback.stamp.guidance}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {completedList.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 dark:border-emerald-400/20 p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
-                No completed turns recorded in this session yet. Join the queue or recite in Live Classroom to log feedback.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {completedList.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="rounded-xl p-3 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-400/20 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                        <span>{entry.studentName}</span>
-                      </p>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                        {entry.surahName} · {entry.ayahRange}
-                        {entry.stamps.length > 0
-                          ? ` · Stamps: ${entry.stamps.map((s) => s.shortLabel).join(', ')}`
-                          : ''}
-                      </p>
-                    </div>
-                    <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
-                      {entry.completedAt}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
 
-        {/* Right (5 cols): Student Daily Tilawat Goals & Leaderboard */}
+        {/* Right (5 cols): Student Daily Tilawat Goals */}
         <div className="lg:col-span-5">
           <DailyTilawatGoals
             role="student"
