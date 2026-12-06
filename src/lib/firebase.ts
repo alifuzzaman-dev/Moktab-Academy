@@ -11,15 +11,78 @@ import {
   getDocFromServer,
   getFirestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+interface FirebaseAppletConfig {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  measurementId?: string;
+  oAuthClientId?: string;
+  recaptchaSiteKey?: string;
+}
+
+// Dynamically load git-ignored firebase-applet-config.json when present (e.g. AI Studio or local dev)
+// while allowing clean builds on GitHub clones that configure VITE_FIREBASE_* environment variables instead.
+const localConfigModules = import.meta.glob<{ default?: FirebaseAppletConfig }>(
+  '/firebase-applet-config.json',
+  { eager: true }
+);
+const localFileConfig: FirebaseAppletConfig =
+  Object.values(localConfigModules)[0]?.default ?? {};
+
+const resolvedConfig: FirebaseAppletConfig = {
+  projectId:
+    import.meta.env.VITE_FIREBASE_PROJECT_ID || localFileConfig.projectId || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || localFileConfig.appId || '',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || localFileConfig.apiKey || '',
+  authDomain:
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || localFileConfig.authDomain || '',
+  firestoreDatabaseId:
+    import.meta.env.VITE_FIREBASE_DATABASE_ID ||
+    localFileConfig.firestoreDatabaseId ||
+    '(default)',
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
+    localFileConfig.storageBucket ||
+    '',
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    localFileConfig.messagingSenderId ||
+    '',
+};
+
+export const isFirebaseConfigured = Boolean(
+  resolvedConfig.apiKey && resolvedConfig.projectId
+);
+
+const app = initializeApp(
+  isFirebaseConfigured
+    ? resolvedConfig
+    : {
+        apiKey: 'unconfigured',
+        authDomain: 'localhost',
+        projectId: 'unconfigured',
+        appId: '1:000000000000:web:unconfigured',
+      }
+);
+
+export const db = getFirestore(
+  app,
+  resolvedConfig.firestoreDatabaseId || '(default)'
+);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const ADMIN_BOOTSTRAP_EMAIL = 'alifuzzamannishad@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAIL = (
+  import.meta.env.VITE_ADMIN_EMAIL || 'alifuzzamannishad@gmail.com'
+)
+  .trim()
+  .toLowerCase();
 
 export function isBootstrappedAdminUser(user: User | null | undefined): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
@@ -79,6 +142,7 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (!isFirebaseConfigured) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -94,11 +158,17 @@ export async function testConnection(): Promise<void> {
 void testConnection();
 
 export async function signInWithGooglePopup(): Promise<User> {
+  if (!isFirebaseConfigured) {
+    throw new Error(
+      'Firebase is not configured. Add VITE_FIREBASE_* environment variables or copy firebase-applet-config.example.json to firebase-applet-config.json.'
+    );
+  }
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
 
 export async function signOutFirebaseUser(): Promise<void> {
+  if (!isFirebaseConfigured) return;
   await signOut(auth);
 }
 

@@ -1,8 +1,23 @@
+# Dependencies & build artifacts
 node_modules/
 build/
 dist/
 coverage/
+
+# Logs & OS files
 .DS_Store
 *.log
-.env*
+npm-debug.log*
+
+# Environment & sensitive Firebase config
+.env
+.env.*
 !.env.example
+firebase-applet-config.json
+firebase-debug.log*
+.firebase/
+
+# Local workspace caches & rule drafts
+.gmp_cache/
+.aistudio/
+DRAFT_firestore.rules

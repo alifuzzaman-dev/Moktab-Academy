@@ -70,10 +70,12 @@ import {
   type ClassroomLiveDocShape,
 } from './lib/classroomSync';
 import {
+  ADMIN_BOOTSTRAP_EMAIL,
   auth,
   db,
   handleFirestoreError,
   isBootstrappedAdminUser,
+  isFirebaseConfigured,
   OperationType,
   signOutFirebaseUser,
 } from './lib/firebase';
@@ -443,6 +445,10 @@ export default function App() {
 
   // Monitor Firebase Auth session state
   useEffect(() => {
+    if (!isFirebaseConfigured) {
+      setAuthReady(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -488,7 +494,7 @@ export default function App() {
 
   // Real-time bounded Firestore listeners gated strictly on authReady + authenticated user
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (!isFirebaseConfigured || !authReady || !firebaseUser) return;
 
     const unsubs: Array<() => void> = [];
 
@@ -967,7 +973,7 @@ export default function App() {
       const classroomPayload = buildClassroomLivePayload(liveStateRef.current);
       await seedDatabaseOnceIfNeeded({
         adminUid: firebaseUser.uid,
-        adminEmail: firebaseUser.email || 'alifuzzamannishad@gmail.com',
+        adminEmail: firebaseUser.email || ADMIN_BOOTSTRAP_EMAIL,
         classroomPayload,
         courseConfig,
         courses,
