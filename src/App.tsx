@@ -3,7 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
 import {
   BookOpen,
   CreditCard,
@@ -39,6 +49,34 @@ import {
   INITIAL_USTAD,
 } from './data/classroomData';
 import { loadSurahById, SURAHS, SURAH_CATALOG } from './data/quranData';
+import {
+  buildClassroomLivePayload,
+  deleteStudentDoc,
+  deleteVideoDoc,
+  deserializeFeedback,
+  patchStudentFields,
+  patchUserProfileFields,
+  recordCompletedTurnDoc,
+  saveClassroomLiveState,
+  saveCourseConfigDoc,
+  saveCourseDoc,
+  saveGoalDoc,
+  saveStudentDoc,
+  saveVideoDoc,
+  seedDatabaseOnceIfNeeded,
+  updateClassroomQueueOnly,
+  updatePaymentStatusDoc,
+  upsertUserProfileDoc,
+  type ClassroomLiveDocShape,
+} from './lib/classroomSync';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isBootstrappedAdminUser,
+  OperationType,
+  signOutFirebaseUser,
+} from './lib/firebase';
 import {
   AdminAuthStatus,
   AuthUserAccount,
@@ -218,13 +256,24 @@ export default function App() {
   const [ustad, setUstad] = useState<UstadProfile>(INITIAL_USTAD);
   const [students, setStudents] = useState<StudentParticipant[]>(INITIAL_STUDENTS);
 
-  // Server-backed Admin Authentication (Bearer token held strictly in memory)
+  // Firebase Auth & Real-Time Cloud Database State
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [hasAdminDoc, setHasAdminDoc] = useState<boolean>(false);
+  const [cloudSeeded, setCloudSeeded] = useState<boolean>(true);
+  const [isSeedingCloud, setIsSeedingCloud] = useState<boolean>(false);
+  const cloudSeededRef = useRef<boolean>(false);
+
+  // Optional Server Passcode Fallback (kept for backwards compatibility)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminStatus, setAdminStatus] = useState<AdminAuthStatus>({
     hasConfiguredAdmin: false,
     isAuthenticated: false,
     envOverrideActive: false,
   });
+
+  const isFirebaseAdmin = isBootstrappedAdminUser(firebaseUser) || hasAdminDoc;
+  const isAdminAuthenticated = isFirebaseAdmin || Boolean(adminToken);
 
   // Course Catalog, Pricing, Payment Methods & Pending Enrollment Queue
   const [courses, setCourses] = useState<CourseCatalogItem[]>(INITIAL_COURSES);
@@ -236,23 +285,10 @@ export default function App() {
     PaymentEnrollmentRequest[]
   >([]);
 
-  // Auth & Region Accounts
-  const [registeredAccounts, setRegisteredAccounts] = useState<AuthUserAccount[]>(() => {
-    try {
-      const saved = localStorage.getItem('nuralquran_accounts_v1');
-      return saved ? (JSON.parse(saved) as AuthUserAccount[]) : SEED_ACCOUNTS;
-    } catch {
-      return SEED_ACCOUNTS;
-    }
-  });
-  const [currentUser, setCurrentUser] = useState<AuthUserAccount | null>(() => {
-    try {
-      const saved = localStorage.getItem('nuralquran_current_user_v1');
-      return saved ? (JSON.parse(saved) as AuthUserAccount) : null;
-    } catch {
-      return null;
-    }
-  });
+  // Auth & Region Accounts (backed by Firestore /users & /students)
+  const [registeredAccounts, setRegisteredAccounts] =
+    useState<AuthUserAccount[]>(SEED_ACCOUNTS);
+  const [currentUser, setCurrentUser] = useState<AuthUserAccount | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('signup');
 
@@ -275,12 +311,13 @@ export default function App() {
     repeat: 0,
   });
 
-  // Daily Tilawat Goals & Leaderboard state per student
+  // Daily Tilawat Goals state per student
   const [tilawatGoals, setTilawatGoals] =
     useState<Record<string, StudentTilawatGoal>>(INITIAL_TILAWAT_GOALS);
 
-  // Default previewed student when viewing Student Dashboard: Amina (#2 — UP NEXT!)
+  // Default previewed student when viewing Student Dashboard
   const [previewStudentId, setPreviewStudentId] = useState<string>('student-amina');
+  const autoAlignedUidRef = useRef<string | null>(null);
 
   // Mushaf state (supports all 114 Surahs loaded on demand)
   const [selectedSurahId, setSelectedSurahId] = useState<number>(67);
@@ -357,98 +394,492 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaEvent);
   }, []);
 
-  // Hydrate public course price/payment config and admin lock status
+  // Latest classroom-live ref to prevent stale closures on Admin Firestore writes
+  const liveStateRef = useRef({
+    selectedSurahId,
+    activeAyah,
+    queueIds,
+    settings: classroomSettings,
+    ustad,
+    courseTitle: courseConfig.courseTitle,
+    liveStampCounts,
+    latestFeedback,
+  });
+  liveStateRef.current = {
+    selectedSurahId,
+    activeAyah,
+    queueIds,
+    settings: classroomSettings,
+    ustad,
+    courseTitle: courseConfig.courseTitle,
+    liveStampCounts,
+    latestFeedback,
+  };
+
+  const syncClassroomLive = (
+    overrides?: Partial<{
+      selectedSurahId: number;
+      activeAyah: number;
+      queueIds: string[];
+      settings: ClassroomSettings;
+      ustad: UstadProfile;
+      courseTitle: string;
+      liveStampCounts: {
+        mashallah: number;
+        madd: number;
+        ghunnah: number;
+        repeat: number;
+      };
+      latestFeedback: FeedbackNotification | null;
+    }>
+  ) => {
+    if (!isFirebaseAdmin) return;
+    const payload = buildClassroomLivePayload({
+      ...liveStateRef.current,
+      ...overrides,
+    });
+    void saveClassroomLiveState(payload);
+  };
+
+  // Monitor Firebase Auth session state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setHasAdminDoc(false);
+        setCurrentUser(null);
+        setPaymentRequests([]);
+        setRegisteredAccounts(SEED_ACCOUNTS);
+        setCloudSeeded(true);
+        cloudSeededRef.current = false;
+        autoAlignedUidRef.current = null;
+        return;
+      }
+
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+        setHasAdminDoc(adminSnap.exists());
+      } catch {
+        setHasAdminDoc(false);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Optional local server admin status check (kept for fallback passcode gate)
   useEffect(() => {
     let active = true;
-    const loadInitialServerState = async () => {
+    const checkLocalStatus = async () => {
       try {
-        const [courseRes, statusRes] = await Promise.all([
-          fetch('/api/course/public'),
-          fetch('/api/admin/status'),
-        ]);
-        if (!active) return;
-        if (courseRes.ok) {
-          const cData = (await courseRes.json()) as {
-            config?: CourseConfig;
-            pendingCount?: number;
-          };
-          if (cData.config) setCourseConfig(cData.config);
-          if (typeof cData.pendingCount === 'number') {
-            setPendingPaymentCount(cData.pendingCount);
-          }
-        }
-        if (statusRes.ok) {
-          const sData = (await statusRes.json()) as AdminAuthStatus;
-          setAdminStatus(sData);
-        }
+        const statusRes = await fetch('/api/admin/status');
+        if (!active || !statusRes.ok) return;
+        const sData = (await statusRes.json()) as AdminAuthStatus;
+        setAdminStatus(sData);
       } catch {
-        // Keep local defaults if offline
+        // Offline or static mode
       }
     };
-    void loadInitialServerState();
+    void checkLocalStatus();
     return () => {
       active = false;
     };
   }, []);
 
-  // Hydrate payment verification queue once admin unlocks
+  // Real-time bounded Firestore listeners gated strictly on authReady + authenticated user
   useEffect(() => {
-    if (!adminToken) {
-      setPaymentRequests([]);
-      return;
-    }
-    let active = true;
-    const loadPayments = async () => {
-      try {
-        const res = await fetch('/api/admin/payments', {
-          headers: { Authorization: `Bearer ${adminToken}` },
-        });
-        if (!active) return;
-        if (res.status === 401) {
-          setAdminToken(null);
-          setAdminStatus((prev) => ({ ...prev, isAuthenticated: false }));
-          return;
-        }
-        if (res.ok) {
-          const data = (await res.json()) as {
-            payments?: PaymentEnrollmentRequest[];
-          };
-          if (Array.isArray(data.payments)) {
-            setPaymentRequests(data.payments);
-            setPendingPaymentCount(
-              data.payments.filter((p) => p.status === 'pending').length
-            );
+    if (!authReady || !firebaseUser) return;
+
+    const unsubs: Array<() => void> = [];
+
+    // 1. Seed sentinel (/meta/seed)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'meta', 'seed'),
+        (snap) => {
+          const seeded = snap.exists() && snap.data()?.seeded === true;
+          cloudSeededRef.current = seeded;
+          setCloudSeeded(isFirebaseAdmin ? seeded : true);
+        },
+        (error) => handleFirestoreError(error, OperationType.GET, 'meta/seed')
+      )
+    );
+
+    // 2. Live Classroom singleton (/classroom/live)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'classroom', 'live'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data() as Partial<ClassroomLiveDocShape>;
+          if (typeof d.selectedSurahId === 'number') {
+            setSelectedSurahId(d.selectedSurahId);
           }
-        }
-      } catch {
-        // Ignore transient network errors
-      }
-    };
-    void loadPayments();
+          if (typeof d.activeAyah === 'number') {
+            setActiveAyah(d.activeAyah);
+          }
+          if (Array.isArray(d.queueIds)) {
+            setQueueIds(d.queueIds);
+          }
+          setUstad((prev) => ({
+            ...prev,
+            name: typeof d.ustadName === 'string' ? d.ustadName : prev.name,
+            title: typeof d.ustadTitle === 'string' ? d.ustadTitle : prev.title,
+            avatarUrl:
+              typeof d.ustadAvatarUrl === 'string' && d.ustadAvatarUrl
+                ? d.ustadAvatarUrl
+                : prev.avatarUrl,
+            videoUrl:
+              typeof d.ustadVideoUrl === 'string' && d.ustadVideoUrl
+                ? d.ustadVideoUrl
+                : prev.videoUrl,
+            isMuted:
+              typeof d.ustadIsMuted === 'boolean' ? d.ustadIsMuted : prev.isMuted,
+            isCameraOn:
+              typeof d.ustadIsCameraOn === 'boolean'
+                ? d.ustadIsCameraOn
+                : prev.isCameraOn,
+            isSpeaking:
+              typeof d.ustadIsSpeaking === 'boolean'
+                ? d.ustadIsSpeaking
+                : prev.isSpeaking,
+          }));
+          setClassroomSettings((prev) => ({
+            queueLocked:
+              typeof d.queueLocked === 'boolean' ? d.queueLocked : prev.queueLocked,
+            autoMuteStudents:
+              typeof d.autoMuteStudents === 'boolean'
+                ? d.autoMuteStudents
+                : prev.autoMuteStudents,
+            allowStudentCameras:
+              typeof d.allowStudentCameras === 'boolean'
+                ? d.allowStudentCameras
+                : prev.allowStudentCameras,
+            studentQuranLocked:
+              typeof d.studentQuranLocked === 'boolean'
+                ? d.studentQuranLocked
+                : prev.studentQuranLocked,
+            quranViewMode:
+              d.quranViewMode === 'single-ayah' ? 'single-ayah' : 'whole-surah',
+            hideTranslationForMemorization:
+              typeof d.hideTranslationForMemorization === 'boolean'
+                ? d.hideTranslationForMemorization
+                : prev.hideTranslationForMemorization,
+            announcement:
+              typeof d.announcement === 'string' ? d.announcement : prev.announcement,
+          }));
+          if (d.liveStampCounts) {
+            setLiveStampCounts({
+              mashallah: Number(d.liveStampCounts.mashallah) || 0,
+              madd: Number(d.liveStampCounts.madd) || 0,
+              ghunnah: Number(d.liveStampCounts.ghunnah) || 0,
+              repeat: Number(d.liveStampCounts.repeat) || 0,
+            });
+          }
+          if (d.latestFeedback !== undefined) {
+            setLatestFeedback(deserializeFeedback(d.latestFeedback));
+          }
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.GET, 'classroom/live')
+      )
+    );
+
+    // 3. Course Config singleton (/courseConfig/default)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'courseConfig', 'default'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data() as Partial<CourseConfig>;
+          setCourseConfig((prev) => ({
+            ...prev,
+            courseTitle:
+              typeof d.courseTitle === 'string' ? d.courseTitle : prev.courseTitle,
+            priceBdt: typeof d.priceBdt === 'number' ? d.priceBdt : prev.priceBdt,
+            priceUsd: typeof d.priceUsd === 'number' ? d.priceUsd : prev.priceUsd,
+            billingCycle:
+              d.billingCycle === 'Full Course' ? 'Full Course' : 'Monthly',
+            singlePaymentMethodOnly:
+              typeof d.singlePaymentMethodOnly === 'boolean'
+                ? d.singlePaymentMethodOnly
+                : prev.singlePaymentMethodOnly,
+            primaryPaymentMethod:
+              d.primaryPaymentMethod ?? prev.primaryPaymentMethod,
+            requirePaymentToJoin:
+              typeof d.requirePaymentToJoin === 'boolean'
+                ? d.requirePaymentToJoin
+                : prev.requirePaymentToJoin,
+            autoApproveVerifiedTrx:
+              typeof d.autoApproveVerifiedTrx === 'boolean'
+                ? d.autoApproveVerifiedTrx
+                : prev.autoApproveVerifiedTrx,
+            paymentMethods: d.paymentMethods
+              ? { ...prev.paymentMethods, ...d.paymentMethods }
+              : prev.paymentMethods,
+          }));
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.GET, 'courseConfig/default')
+      )
+    );
+
+    // 4. Courses Catalog
+    const coursesQuery = isFirebaseAdmin
+      ? query(collection(db, 'courses'), limit(50))
+      : query(
+          collection(db, 'courses'),
+          where('isActive', '==', true),
+          limit(50)
+        );
+    unsubs.push(
+      onSnapshot(
+        coursesQuery,
+        (snap) => {
+          if (snap.empty && !cloudSeededRef.current) return;
+          const list = snap.docs.map((docSnap) => {
+            const d = docSnap.data() as CourseCatalogItem;
+            return { ...d, id: d.id || docSnap.id };
+          });
+          setCourses(list);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'courses')
+      )
+    );
+
+    // 5. Published & Draft Videos
+    const videosQuery = isFirebaseAdmin
+      ? query(collection(db, 'videos'), limit(50))
+      : query(
+          collection(db, 'videos'),
+          where('status', '==', 'published'),
+          limit(50)
+        );
+    unsubs.push(
+      onSnapshot(
+        videosQuery,
+        (snap) => {
+          if (snap.empty && !cloudSeededRef.current) return;
+          const list = snap.docs.map((docSnap) => {
+            const d = docSnap.data() as PublishedVideo;
+            return { ...d, id: d.id || docSnap.id };
+          });
+          setVideos(list);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'videos')
+      )
+    );
+
+    // 6. Classroom Student Roster (Non-PII)
+    const studentsQuery = query(
+      collection(db, 'students'),
+      where('isRosterMember', '==', true),
+      limit(100)
+    );
+    unsubs.push(
+      onSnapshot(
+        studentsQuery,
+        (snap) => {
+          if (snap.empty && !cloudSeededRef.current) return;
+          const list = snap.docs.map((docSnap) => {
+            const d = docSnap.data() as StudentParticipant;
+            return { ...d, id: d.id || docSnap.id };
+          });
+          setStudents(list);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'students')
+      )
+    );
+
+    // 7. Completed Classroom Turns
+    const turnsQuery = isFirebaseAdmin
+      ? query(collection(db, 'completedTurns'), limit(100))
+      : query(
+          collection(db, 'completedTurns'),
+          where('stampsCount', '>=', 0),
+          limit(100)
+        );
+    unsubs.push(
+      onSnapshot(
+        turnsQuery,
+        (snap) => {
+          if (snap.empty && !cloudSeededRef.current) return;
+          const list: CompletedRecitation[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data() as Partial<CompletedRecitation>;
+            return {
+              id: d.id || docSnap.id,
+              studentId: d.studentId || '',
+              studentName: d.studentName || 'Student',
+              surahName: d.surahName || 'Surah',
+              ayahRange: d.ayahRange || 'Ayah 1',
+              completedAt: d.completedAt || 'Now',
+              stamps: Array.isArray(d.stamps) ? d.stamps : [],
+            };
+          });
+          setCompletedList(list);
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, 'completedTurns')
+      )
+    );
+
+    // 8. Daily Tilawat Goals (Admin reads all; student reads own)
+    const goalsQuery = isFirebaseAdmin
+      ? query(collection(db, 'goals'), limit(100))
+      : query(
+          collection(db, 'goals'),
+          where('ownerUid', '==', firebaseUser.uid),
+          limit(10)
+        );
+    unsubs.push(
+      onSnapshot(
+        goalsQuery,
+        (snap) => {
+          if (snap.empty && !cloudSeededRef.current) return;
+          const nextMap: Record<string, StudentTilawatGoal> = {};
+          for (const docSnap of snap.docs) {
+            const d = docSnap.data() as StudentTilawatGoal;
+            const sid = d.studentId || docSnap.id;
+            nextMap[sid] = {
+              studentId: sid,
+              ownerUid: d.ownerUid,
+              dailyTarget: Number(d.dailyTarget) || 10,
+              memorizedCount: Number(d.memorizedCount) || 0,
+              reviewedCount: Number(d.reviewedCount) || 0,
+              loggedAyahNumbers: Array.isArray(d.loggedAyahNumbers)
+                ? d.loggedAyahNumbers
+                : [],
+            };
+          }
+          if (isFirebaseAdmin) {
+            setTilawatGoals(nextMap);
+          } else if (Object.keys(nextMap).length > 0) {
+            setTilawatGoals((prev) => ({ ...prev, ...nextMap }));
+          }
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'goals')
+      )
+    );
+
+    // 9. Private User Profiles (Admin lists all; student reads own /users/{uid})
+    if (isFirebaseAdmin) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), limit(100)),
+          (snap) => {
+            if (snap.empty && !cloudSeededRef.current) return;
+            const accounts: AuthUserAccount[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data() as Partial<AuthUserAccount> & {
+                uid?: string;
+              };
+              return {
+                id: d.uid || docSnap.id,
+                fullName: d.fullName || 'Student',
+                email: d.email || '',
+                role: d.role === 'ustad' ? 'ustad' : 'student',
+                region: d.region ?? {
+                  label: 'Dhaka, Bangladesh',
+                  lat: 23.8103,
+                  lng: 90.4125,
+                },
+                avatarUrl: d.avatarUrl,
+                paymentVerified: d.paymentVerified,
+                lastPaymentDate: d.lastPaymentDate,
+                accessTier: d.accessTier,
+                approvalStatus: d.approvalStatus,
+                registeredAt: d.registeredAt,
+              };
+            });
+            setRegisteredAccounts(accounts);
+            const self = accounts.find((a) => a.id === firebaseUser.uid);
+            if (self) setCurrentUser(self);
+          },
+          (error) => handleFirestoreError(error, OperationType.LIST, 'users')
+        )
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'users', firebaseUser.uid),
+          (snap) => {
+            if (!snap.exists()) return;
+            const d = snap.data() as Partial<AuthUserAccount> & {
+              uid?: string;
+            };
+            const selfAccount: AuthUserAccount = {
+              id: d.uid || snap.id,
+              fullName:
+                d.fullName || firebaseUser.displayName || 'MoktabAcademy Student',
+              email: d.email || firebaseUser.email || '',
+              role: d.role === 'ustad' ? 'ustad' : 'student',
+              region: d.region ?? {
+                label: 'Dhaka, Bangladesh',
+                lat: 23.8103,
+                lng: 90.4125,
+              },
+              avatarUrl: d.avatarUrl ?? firebaseUser.photoURL ?? undefined,
+              paymentVerified: d.paymentVerified,
+              lastPaymentDate: d.lastPaymentDate,
+              accessTier: d.accessTier,
+              approvalStatus: d.approvalStatus,
+              registeredAt: d.registeredAt,
+            };
+            setCurrentUser(selfAccount);
+            setRegisteredAccounts((prev) => {
+              const idx = prev.findIndex((a) => a.id === selfAccount.id);
+              if (idx === -1) return [selfAccount, ...prev];
+              return prev.map((a) => (a.id === selfAccount.id ? selfAccount : a));
+            });
+          },
+          (error) =>
+            handleFirestoreError(
+              error,
+              OperationType.GET,
+              `users/${firebaseUser.uid}`
+            )
+        )
+      );
+    }
+
+    // 10. Private Payment Verification Requests (Admin lists all; student lists own)
+    const paymentsQuery = isFirebaseAdmin
+      ? query(collection(db, 'payments'), limit(100))
+      : query(
+          collection(db, 'payments'),
+          where('ownerUid', '==', firebaseUser.uid),
+          limit(25)
+        );
+    unsubs.push(
+      onSnapshot(
+        paymentsQuery,
+        (snap) => {
+          const list = snap.docs.map((docSnap) => {
+            const d = docSnap.data() as PaymentEnrollmentRequest;
+            return { ...d, id: d.id || docSnap.id };
+          });
+          setPaymentRequests(list);
+          setPendingPaymentCount(
+            list.filter((p) => p.status === 'pending').length
+          );
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+      )
+    );
+
     return () => {
-      active = false;
+      unsubs.forEach((u) => u());
     };
-  }, [adminToken]);
+  }, [authReady, firebaseUser, isFirebaseAdmin]);
 
+  // Auto-select signed-in student's own tile on first load after auth
   useEffect(() => {
-    try {
-      localStorage.setItem('nuralquran_accounts_v1', JSON.stringify(registeredAccounts));
-    } catch {
-      // Ignore storage failures
+    if (!currentUser || currentUser.role !== 'student') return;
+    if (autoAlignedUidRef.current === currentUser.id) return;
+    if (students.some((s) => s.id === currentUser.id)) {
+      autoAlignedUidRef.current = currentUser.id;
+      setPreviewStudentId(currentUser.id);
     }
-  }, [registeredAccounts]);
-
-  useEffect(() => {
-    try {
-      if (currentUser) {
-        localStorage.setItem('nuralquran_current_user_v1', JSON.stringify(currentUser));
-      } else {
-        localStorage.removeItem('nuralquran_current_user_v1');
-      }
-    } catch {
-      // Ignore storage failures
-    }
-  }, [currentUser]);
+  }, [currentUser, students]);
 
   useEffect(() => {
     if (hasLeftClass) return;
@@ -529,48 +960,139 @@ export default function App() {
     }
   }, [selectedSurah, activeAyah]);
 
+  const handleSeedDatabase = async () => {
+    if (!firebaseUser || !isFirebaseAdmin) return;
+    setIsSeedingCloud(true);
+    try {
+      const classroomPayload = buildClassroomLivePayload(liveStateRef.current);
+      await seedDatabaseOnceIfNeeded({
+        adminUid: firebaseUser.uid,
+        adminEmail: firebaseUser.email || 'alifuzzamannishad@gmail.com',
+        classroomPayload,
+        courseConfig,
+        courses,
+        videos,
+        students,
+        goals: tilawatGoals,
+      });
+      cloudSeededRef.current = true;
+      setCloudSeeded(true);
+      setHasAdminDoc(true);
+    } finally {
+      setIsSeedingCloud(false);
+    }
+  };
+
   const handleSelectSurah = (surahId: number) => {
     setSelectedSurahId(surahId);
     const cached = loadedSurahs[surahId];
     const catalogMeta = SURAH_CATALOG.find((s) => s.id === surahId);
     const nextMaxAyah =
       cached?.ayahs.length || catalogMeta?.ayahCount || 30;
+    const nextAyah = cached?.ayahs[0]?.number ?? 1;
 
-    setActiveAyah(cached?.ayahs[0]?.number ?? 1);
-    setStudents((prev) =>
-      prev.map((s) => {
-        const clampedStart = Math.min(Math.max(1, s.targetAyahStart), nextMaxAyah);
-        const clampedEnd = Math.min(
-          Math.max(clampedStart, s.targetAyahEnd),
-          nextMaxAyah
-        );
-        return {
-          ...s,
-          targetAyahStart: clampedStart,
-          targetAyahEnd: clampedEnd,
-        };
-      })
-    );
+    setActiveAyah(nextAyah);
+    const updatedStudents = students.map((s) => {
+      const clampedStart = Math.min(Math.max(1, s.targetAyahStart), nextMaxAyah);
+      const clampedEnd = Math.min(
+        Math.max(clampedStart, s.targetAyahEnd),
+        nextMaxAyah
+      );
+      return {
+        ...s,
+        targetAyahStart: clampedStart,
+        targetAyahEnd: clampedEnd,
+      };
+    });
+    setStudents(updatedStudents);
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ selectedSurahId: surahId, activeAyah: nextAyah });
+      for (const s of updatedStudents) {
+        const orig = students.find((o) => o.id === s.id);
+        if (
+          orig &&
+          (orig.targetAyahStart !== s.targetAyahStart ||
+            orig.targetAyahEnd !== s.targetAyahEnd)
+        ) {
+          void patchStudentFields(s.id, {
+            targetAyahStart: s.targetAyahStart,
+            targetAyahEnd: s.targetAyahEnd,
+          });
+        }
+      }
+    }
+  };
+
+  const handleSelectAyah = (ayahNum: number) => {
+    setActiveAyah(ayahNum);
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ activeAyah: ayahNum });
+    }
+  };
+
+  const handleUpdateUstadProfile = (partial: Partial<UstadProfile>) => {
+    const nextUstad = { ...ustad, ...partial };
+    setUstad(nextUstad);
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ ustad: nextUstad });
+    }
+  };
+
+  const handleUpdateClassroomSettings = (partial: Partial<ClassroomSettings>) => {
+    const nextSettings = { ...classroomSettings, ...partial };
+    setClassroomSettings(nextSettings);
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ settings: nextSettings });
+    }
   };
 
   const handleToggleStudentMute = (studentId: string) => {
+    const target = students.find((s) => s.id === studentId);
+    if (!target) return;
+    const nextMuted = !target.isMuted;
     setStudents((prev) =>
-      prev.map((s) => (s.id === studentId ? { ...s, isMuted: !s.isMuted } : s))
+      prev.map((s) => (s.id === studentId ? { ...s, isMuted: nextMuted } : s))
     );
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin || target.ownerUid === firebaseUser.uid)
+    ) {
+      void patchStudentFields(studentId, { isMuted: nextMuted });
+    }
   };
 
   const handleToggleStudentCam = (studentId: string) => {
+    const target = students.find((s) => s.id === studentId);
+    if (!target) return;
+    const nextCam = !target.isCameraOn;
     setStudents((prev) =>
-      prev.map((s) => (s.id === studentId ? { ...s, isCameraOn: !s.isCameraOn } : s))
+      prev.map((s) => (s.id === studentId ? { ...s, isCameraOn: nextCam } : s))
     );
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin || target.ownerUid === firebaseUser.uid)
+    ) {
+      void patchStudentFields(studentId, { isCameraOn: nextCam });
+    }
   };
 
   const handleMuteAll = () => {
     setStudents((prev) => prev.map((s) => ({ ...s, isMuted: true })));
+    if (isFirebaseAdmin) {
+      for (const s of students) {
+        if (!s.isMuted) void patchStudentFields(s.id, { isMuted: true });
+      }
+    }
   };
 
   const handleUnmuteAll = () => {
     setStudents((prev) => prev.map((s) => ({ ...s, isMuted: false })));
+    if (isFirebaseAdmin) {
+      for (const s of students) {
+        if (s.isMuted) void patchStudentFields(s.id, { isMuted: false });
+      }
+    }
   };
 
   const handleToggleRecording = () => {
@@ -602,6 +1124,9 @@ export default function App() {
       setVideos((prev) => [recClip, ...prev]);
       setIsRecording(false);
       setRecordingSeconds(0);
+      if (isFirebaseAdmin) {
+        void saveVideoDoc(recClip, true);
+      }
     }
   };
 
@@ -619,20 +1144,19 @@ export default function App() {
       minute: '2-digit',
     });
 
+    let recordedTurn: CompletedRecitation | null = null;
     if (finishingStudent) {
       const receivedStamps = turnStampsMap[finishingStudent.id] ?? [];
-      setCompletedList((prev) => [
-        {
-          id: `${finishingStudent.id}-${Date.now()}`,
-          studentId: finishingStudent.id,
-          studentName: finishingStudent.fullName,
-          surahName: selectedSurah.name,
-          ayahRange: `Ayah ${finishingStudent.targetAyahStart}–${finishingStudent.targetAyahEnd}`,
-          completedAt: nowLabel,
-          stamps: receivedStamps,
-        },
-        ...prev,
-      ]);
+      recordedTurn = {
+        id: `${finishingStudent.id}-${Date.now()}`,
+        studentId: finishingStudent.id,
+        studentName: finishingStudent.fullName,
+        surahName: selectedSurah.name,
+        ayahRange: `Ayah ${finishingStudent.targetAyahStart}–${finishingStudent.targetAyahEnd}`,
+        completedAt: nowLabel,
+        stamps: receivedStamps,
+      };
+      setCompletedList((prev) => [recordedTurn!, ...prev]);
       setTurnStampsMap((prev) => {
         const copy = { ...prev };
         delete copy[finishingStudent.id];
@@ -650,101 +1174,182 @@ export default function App() {
 
     setQueueIds(remainingIds);
 
+    let nextAyahValue = activeAyah;
     if (nextStudent) {
-      const clampedAyah = Math.min(
+      nextAyahValue = Math.min(
         nextStudent.targetAyahStart,
         selectedSurah.ayahs[selectedSurah.ayahs.length - 1]?.number ?? 1
       );
-      setActiveAyah(clampedAyah);
+      setActiveAyah(nextAyahValue);
+    }
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({
+        queueIds: remainingIds,
+        activeAyah: nextAyahValue,
+      });
+      if (finishingStudent) {
+        void patchStudentFields(finishingId, {
+          isMuted: true,
+          hasHandRaised: false,
+        });
+      }
+      if (nextId) {
+        void patchStudentFields(nextId, { isMuted: false });
+      }
+      if (recordedTurn) {
+        void recordCompletedTurnDoc(recordedTurn);
+      }
     }
   };
 
   const handleMoveQueueItem = (studentId: string, direction: 'up' | 'down') => {
-    setQueueIds((prev) => {
-      const idx = prev.indexOf(studentId);
-      if (idx === -1) return prev;
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const next = [...prev];
-      const [moved] = next.splice(idx, 1);
-      next.splice(targetIdx, 0, moved);
+    const idx = queueIds.indexOf(studentId);
+    if (idx === -1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= queueIds.length) return;
 
-      const newFirstId = next[0];
-      setStudents((curr) =>
-        curr.map((s) => {
-          if (s.id === newFirstId) return { ...s, isMuted: false };
-          if (s.id === prev[0] && prev[0] !== newFirstId) return { ...s, isMuted: true };
-          return s;
-        })
-      );
-      return next;
-    });
+    const prevFirst = queueIds[0];
+    const next = [...queueIds];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    const newFirstId = next[0];
+
+    setQueueIds(next);
+    setStudents((curr) =>
+      curr.map((s) => {
+        if (s.id === newFirstId) return { ...s, isMuted: false };
+        if (s.id === prevFirst && prevFirst !== newFirstId) {
+          return { ...s, isMuted: true };
+        }
+        return s;
+      })
+    );
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ queueIds: next });
+      if (newFirstId) void patchStudentFields(newFirstId, { isMuted: false });
+      if (prevFirst && prevFirst !== newFirstId) {
+        void patchStudentFields(prevFirst, { isMuted: true });
+      }
+    }
   };
 
   const handlePromoteStudentToFirst = (studentId: string) => {
-    setQueueIds((prev) => {
-      const filtered = prev.filter((id) => id !== studentId);
-      const next = [studentId, ...filtered];
-      setStudents((curr) =>
-        curr.map((s) => {
-          if (s.id === studentId) return { ...s, isMuted: false, hasHandRaised: true };
-          if (prev[0] && s.id === prev[0] && prev[0] !== studentId) {
-            return { ...s, isMuted: true };
-          }
-          return s;
-        })
-      );
-      return next;
-    });
+    const prevFirst = queueIds[0];
+    const filtered = queueIds.filter((id) => id !== studentId);
+    const next = [studentId, ...filtered];
+
+    setQueueIds(next);
+    setStudents((curr) =>
+      curr.map((s) => {
+        if (s.id === studentId) return { ...s, isMuted: false, hasHandRaised: true };
+        if (prevFirst && s.id === prevFirst && prevFirst !== studentId) {
+          return { ...s, isMuted: true };
+        }
+        return s;
+      })
+    );
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ queueIds: next });
+      void patchStudentFields(studentId, { isMuted: false, hasHandRaised: true });
+      if (prevFirst && prevFirst !== studentId) {
+        void patchStudentFields(prevFirst, { isMuted: true });
+      }
+    }
   };
 
   const handleSkipQueueItem = (studentId: string) => {
     const isSkippingActive = queueIds[0] === studentId;
-    setQueueIds((prev) => {
-      const remaining = prev.filter((id) => id !== studentId);
+    const remaining = queueIds.filter((id) => id !== studentId);
+    const newFirst = remaining[0];
+
+    setQueueIds(remaining);
+    setStudents((curr) =>
+      curr.map((s) => {
+        if (s.id === studentId) return { ...s, isMuted: true, hasHandRaised: false };
+        if (isSkippingActive && newFirst && s.id === newFirst) {
+          return { ...s, isMuted: false };
+        }
+        return s;
+      })
+    );
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({ queueIds: remaining });
+      void patchStudentFields(studentId, { isMuted: true, hasHandRaised: false });
+      if (isSkippingActive && newFirst) {
+        void patchStudentFields(newFirst, { isMuted: false });
+      }
+    }
+  };
+
+  const handleJoinOrLeaveQueue = (studentId: string) => {
+    const target = students.find((s) => s.id === studentId);
+    const exists = queueIds.includes(studentId);
+    const prevFirst = queueIds[0];
+
+    if (exists) {
+      const remaining = queueIds.filter((id) => id !== studentId);
       const newFirst = remaining[0];
+
+      setQueueIds(remaining);
       setStudents((curr) =>
         curr.map((s) => {
           if (s.id === studentId) return { ...s, isMuted: true, hasHandRaised: false };
-          if (isSkippingActive && newFirst && s.id === newFirst) {
+          if (prevFirst === studentId && newFirst && s.id === newFirst) {
             return { ...s, isMuted: false };
           }
           return s;
         })
       );
-      return remaining;
-    });
-  };
 
-  const handleJoinOrLeaveQueue = (studentId: string) => {
-    setQueueIds((prev) => {
-      const exists = prev.includes(studentId);
-      if (exists) {
-        const remaining = prev.filter((id) => id !== studentId);
-        const newFirst = remaining[0];
-        setStudents((curr) =>
-          curr.map((s) => {
-            if (s.id === studentId) return { ...s, isMuted: true, hasHandRaised: false };
-            if (prev[0] === studentId && newFirst && s.id === newFirst) {
-              return { ...s, isMuted: false };
-            }
-            return s;
-          })
-        );
-        return remaining;
-      } else {
-        if (classroomSettings.queueLocked) return prev;
-        const next = [...prev, studentId];
-        setStudents((curr) =>
-          curr.map((s) =>
-            s.id === studentId
-              ? { ...s, hasHandRaised: true, isMuted: next[0] !== studentId }
-              : s
-          )
-        );
-        return next;
+      if (isFirebaseAdmin) {
+        syncClassroomLive({ queueIds: remaining });
+        void patchStudentFields(studentId, { isMuted: true, hasHandRaised: false });
+        if (prevFirst === studentId && newFirst) {
+          void patchStudentFields(newFirst, { isMuted: false });
+        }
+      } else if (
+        firebaseUser &&
+        !classroomSettings.queueLocked &&
+        (target?.ownerUid === firebaseUser.uid || studentId === firebaseUser.uid)
+      ) {
+        void updateClassroomQueueOnly(remaining);
+        void patchStudentFields(studentId, { isMuted: true, hasHandRaised: false });
       }
-    });
+    } else {
+      if (classroomSettings.queueLocked) return;
+      const next = [...queueIds, studentId];
+      const nextMuted = next[0] !== studentId;
+
+      setQueueIds(next);
+      setStudents((curr) =>
+        curr.map((s) =>
+          s.id === studentId
+            ? { ...s, hasHandRaised: true, isMuted: nextMuted }
+            : s
+        )
+      );
+
+      if (isFirebaseAdmin) {
+        syncClassroomLive({ queueIds: next });
+        void patchStudentFields(studentId, {
+          hasHandRaised: true,
+          isMuted: nextMuted,
+        });
+      } else if (
+        firebaseUser &&
+        (target?.ownerUid === firebaseUser.uid || studentId === firebaseUser.uid)
+      ) {
+        void updateClassroomQueueOnly(next);
+        void patchStudentFields(studentId, {
+          hasHandRaised: true,
+          isMuted: nextMuted,
+        });
+      }
+    }
   };
 
   const handleUpdateStudentAyahRange = (
@@ -765,23 +1370,37 @@ export default function App() {
           : s
       )
     );
+    if (isFirebaseAdmin) {
+      void patchStudentFields(studentId, {
+        targetAyahStart: safeStart,
+        targetAyahEnd: safeEnd,
+      });
+    }
   };
 
   const handleMatchAllStudentsAyahs = () => {
     const maxAyah = selectedSurahMaxAyah;
-    setStudents((prev) => {
-      const count = Math.max(1, prev.length);
-      const span = Math.max(1, Math.floor(maxAyah / count));
-      return prev.map((s, idx) => {
-        const start = Math.min(maxAyah, (idx * span) % maxAyah + 1);
-        const end = Math.min(maxAyah, start + span - 1);
-        return {
-          ...s,
-          targetAyahStart: start,
-          targetAyahEnd: Math.max(start, end),
-        };
-      });
+    const count = Math.max(1, students.length);
+    const span = Math.max(1, Math.floor(maxAyah / count));
+    const updated = students.map((s, idx) => {
+      const start = Math.min(maxAyah, ((idx * span) % maxAyah) + 1);
+      const end = Math.min(maxAyah, start + span - 1);
+      return {
+        ...s,
+        targetAyahStart: start,
+        targetAyahEnd: Math.max(start, end),
+      };
     });
+    setStudents(updated);
+
+    if (isFirebaseAdmin) {
+      for (const s of updated) {
+        void patchStudentFields(s.id, {
+          targetAyahStart: s.targetAyahStart,
+          targetAyahEnd: s.targetAyahEnd,
+        });
+      }
+    }
   };
 
   const handleUpdateStudentPaymentDate = (studentId: string, isoDate: string) => {
@@ -789,51 +1408,77 @@ export default function App() {
     const todayMonth = getMonthKey(getTodayIso());
     const isTodayOrRecent = targetMonth === todayMonth;
 
+    const target = students.find((s) => s.id === studentId);
+    const existingMonths = new Set(target?.paidMonths ?? []);
+    if (isTodayOrRecent) {
+      existingMonths.add(targetMonth);
+    } else {
+      existingMonths.delete(todayMonth);
+    }
+    const nextPaidMonths = Array.from(existingMonths);
+
     setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const existingMonths = new Set(s.paidMonths ?? []);
-        if (isTodayOrRecent) {
-          existingMonths.add(targetMonth);
-        } else {
-          existingMonths.delete(todayMonth);
-        }
-        return {
-          ...s,
-          lastPaymentDate: isoDate,
-          paymentPlan: courseConfig.billingCycle,
-          paidMonths: Array.from(existingMonths),
-          accessTier: 'paid',
-        };
-      })
+      prev.map((s) =>
+        s.id === studentId
+          ? {
+              ...s,
+              lastPaymentDate: isoDate,
+              paymentPlan: courseConfig.billingCycle,
+              paidMonths: nextPaidMonths,
+              accessTier: 'paid',
+            }
+          : s
+      )
     );
+
+    if (isFirebaseAdmin && target) {
+      void patchStudentFields(studentId, {
+        lastPaymentDate: isoDate,
+        paymentPlan: courseConfig.billingCycle,
+        paidMonths: nextPaidMonths,
+        accessTier: 'paid',
+      });
+    }
   };
 
   const handleToggleStudentPaidMonth = (studentId: string, monthKey: string) => {
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const set = new Set(s.paidMonths ?? []);
-        if (set.has(monthKey)) {
-          set.delete(monthKey);
-        } else {
-          set.add(monthKey);
-        }
-        const nextPaidMonths = Array.from(set);
-        const currentMonth = getMonthKey(getTodayIso());
-        const updatedLastDate =
-          monthKey === currentMonth && set.has(currentMonth)
-            ? getTodayIso()
-            : s.lastPaymentDate;
+    const target = students.find((s) => s.id === studentId);
+    if (!target) return;
 
-        return {
-          ...s,
-          paidMonths: nextPaidMonths,
-          lastPaymentDate: updatedLastDate,
-          accessTier: nextPaidMonths.length > 0 ? 'paid' : s.accessTier,
-        };
-      })
+    const set = new Set(target.paidMonths ?? []);
+    if (set.has(monthKey)) {
+      set.delete(monthKey);
+    } else {
+      set.add(monthKey);
+    }
+    const nextPaidMonths = Array.from(set);
+    const currentMonth = getMonthKey(getTodayIso());
+    const updatedLastDate =
+      monthKey === currentMonth && set.has(currentMonth)
+        ? getTodayIso()
+        : target.lastPaymentDate;
+    const nextTier = nextPaidMonths.length > 0 ? 'paid' : target.accessTier;
+
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.id === studentId
+          ? {
+              ...s,
+              paidMonths: nextPaidMonths,
+              lastPaymentDate: updatedLastDate,
+              accessTier: nextTier,
+            }
+          : s
+      )
     );
+
+    if (isFirebaseAdmin) {
+      void patchStudentFields(studentId, {
+        paidMonths: nextPaidMonths,
+        lastPaymentDate: updatedLastDate,
+        accessTier: nextTier,
+      });
+    }
   };
 
   const handlePublishVideo = (
@@ -849,50 +1494,62 @@ export default function App() {
       publishedAt: `Today · ${nowLabel}`,
     };
     setVideos((prev) => [newVideo, ...prev]);
+    if (isFirebaseAdmin) {
+      void saveVideoDoc(newVideo, true);
+    }
   };
 
   const handleToggleVideoStatus = (videoId: string) => {
-    setVideos((prev) =>
-      prev.map((v) =>
-        v.id === videoId
-          ? { ...v, status: v.status === 'published' ? 'draft' : 'published' }
-          : v
-      )
-    );
+    const target = videos.find((v) => v.id === videoId);
+    if (!target) return;
+    const updated: PublishedVideo = {
+      ...target,
+      status: target.status === 'published' ? 'draft' : 'published',
+    };
+    setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
+    if (isFirebaseAdmin) {
+      void saveVideoDoc(updated, false);
+    }
   };
 
   const handleDeleteVideo = (videoId: string) => {
     setVideos((prev) => prev.filter((v) => v.id !== videoId));
+    if (isFirebaseAdmin) {
+      void deleteVideoDoc(videoId);
+    }
   };
 
   const handleSendStamp = (stamp: TajweedStamp) => {
     const recipient = activeReciter ?? students[0];
+    if (!recipient) return;
     const nowLabel = new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
     });
 
-    setLatestFeedback({
+    const nextFeedback: FeedbackNotification = {
       id: `${stamp.id}-${Date.now()}`,
       stamp,
       recipientName: recipient.fullName,
       ayahNumber: activeAyah,
       timestamp: nowLabel,
-    });
-
-    setLiveStampCounts((prev) => ({
-      mashallah: prev.mashallah + (stamp.id === 'mashallah' ? 1 : 0),
+    };
+    const nextCounts = {
+      mashallah: liveStampCounts.mashallah + (stamp.id === 'mashallah' ? 1 : 0),
       madd:
-        prev.madd +
+        liveStampCounts.madd +
         (stamp.id === 'lengthen-madd' || stamp.id === 'madd' ? 1 : 0),
       ghunnah:
-        prev.ghunnah +
+        liveStampCounts.ghunnah +
         (stamp.id === 'apply-ghunnah' || stamp.id === 'ghunnah' ? 1 : 0),
       repeat:
-        prev.repeat +
+        liveStampCounts.repeat +
         (stamp.id === 'repeat-ayah' || stamp.id === 'repeat' ? 1 : 0),
-    }));
+    };
+
+    setLatestFeedback(nextFeedback);
+    setLiveStampCounts(nextCounts);
 
     if (activeReciter) {
       setTurnStampsMap((prev) => {
@@ -904,6 +1561,13 @@ export default function App() {
         };
       });
     }
+
+    if (isFirebaseAdmin) {
+      syncClassroomLive({
+        latestFeedback: nextFeedback,
+        liveStampCounts: nextCounts,
+      });
+    }
   };
 
   // Daily Tilawat Goals Handlers
@@ -912,22 +1576,32 @@ export default function App() {
     field: 'memorizedCount' | 'reviewedCount',
     delta: number
   ) => {
-    setTilawatGoals((prev) => {
-      const existing = prev[studentId] ?? {
-        studentId,
-        dailyTarget: 10,
-        memorizedCount: 0,
-        reviewedCount: 0,
-        loggedAyahNumbers: [],
-      };
-      return {
-        ...prev,
-        [studentId]: {
-          ...existing,
-          [field]: Math.max(0, existing[field] + delta),
-        },
-      };
-    });
+    const target = students.find((s) => s.id === studentId);
+    const existing = tilawatGoals[studentId];
+    const nextGoal: StudentTilawatGoal = {
+      studentId,
+      ownerUid: existing?.ownerUid ?? target?.ownerUid ?? firebaseUser?.uid,
+      dailyTarget: existing?.dailyTarget ?? 10,
+      memorizedCount: Math.max(
+        0,
+        (existing?.memorizedCount ?? 0) + (field === 'memorizedCount' ? delta : 0)
+      ),
+      reviewedCount: Math.max(
+        0,
+        (existing?.reviewedCount ?? 0) + (field === 'reviewedCount' ? delta : 0)
+      ),
+      loggedAyahNumbers: existing?.loggedAyahNumbers ?? [],
+    };
+    setTilawatGoals((prev) => ({ ...prev, [studentId]: nextGoal }));
+
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin ||
+        target?.ownerUid === firebaseUser.uid ||
+        studentId === firebaseUser.uid)
+    ) {
+      void saveGoalDoc(nextGoal, !existing);
+    }
   };
 
   const handleLogActiveAyah = (
@@ -935,52 +1609,55 @@ export default function App() {
     mode: 'memorized' | 'reviewed',
     ayahNum: number
   ) => {
-    setTilawatGoals((prev) => {
-      const existing = prev[studentId] ?? {
-        studentId,
-        dailyTarget: 10,
-        memorizedCount: 0,
-        reviewedCount: 0,
-        loggedAyahNumbers: [],
-      };
-      const updatedAyahs = existing.loggedAyahNumbers.includes(ayahNum)
-        ? existing.loggedAyahNumbers
-        : [...existing.loggedAyahNumbers, ayahNum];
-      return {
-        ...prev,
-        [studentId]: {
-          ...existing,
-          memorizedCount:
-            mode === 'memorized'
-              ? existing.memorizedCount + 1
-              : existing.memorizedCount,
-          reviewedCount:
-            mode === 'reviewed'
-              ? existing.reviewedCount + 1
-              : existing.reviewedCount,
-          loggedAyahNumbers: updatedAyahs,
-        },
-      };
-    });
+    const target = students.find((s) => s.id === studentId);
+    const existing = tilawatGoals[studentId];
+    const existingList = existing?.loggedAyahNumbers ?? [];
+    const updatedAyahs = existingList.includes(ayahNum)
+      ? existingList
+      : [...existingList, ayahNum];
+    const nextGoal: StudentTilawatGoal = {
+      studentId,
+      ownerUid: existing?.ownerUid ?? target?.ownerUid ?? firebaseUser?.uid,
+      dailyTarget: existing?.dailyTarget ?? 10,
+      memorizedCount:
+        (existing?.memorizedCount ?? 0) + (mode === 'memorized' ? 1 : 0),
+      reviewedCount:
+        (existing?.reviewedCount ?? 0) + (mode === 'reviewed' ? 1 : 0),
+      loggedAyahNumbers: updatedAyahs,
+    };
+    setTilawatGoals((prev) => ({ ...prev, [studentId]: nextGoal }));
+
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin ||
+        target?.ownerUid === firebaseUser.uid ||
+        studentId === firebaseUser.uid)
+    ) {
+      void saveGoalDoc(nextGoal, !existing);
+    }
   };
 
-  const handleChangeDailyTarget = (studentId: string, target: number) => {
-    setTilawatGoals((prev) => {
-      const existing = prev[studentId] ?? {
-        studentId,
-        dailyTarget: 10,
-        memorizedCount: 0,
-        reviewedCount: 0,
-        loggedAyahNumbers: [],
-      };
-      return {
-        ...prev,
-        [studentId]: {
-          ...existing,
-          dailyTarget: target,
-        },
-      };
-    });
+  const handleChangeDailyTarget = (studentId: string, targetValue: number) => {
+    const target = students.find((s) => s.id === studentId);
+    const existing = tilawatGoals[studentId];
+    const nextGoal: StudentTilawatGoal = {
+      studentId,
+      ownerUid: existing?.ownerUid ?? target?.ownerUid ?? firebaseUser?.uid,
+      dailyTarget: targetValue,
+      memorizedCount: existing?.memorizedCount ?? 0,
+      reviewedCount: existing?.reviewedCount ?? 0,
+      loggedAyahNumbers: existing?.loggedAyahNumbers ?? [],
+    };
+    setTilawatGoals((prev) => ({ ...prev, [studentId]: nextGoal }));
+
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin ||
+        target?.ownerUid === firebaseUser.uid ||
+        studentId === firebaseUser.uid)
+    ) {
+      void saveGoalDoc(nextGoal, !existing);
+    }
   };
 
   // Auth Login & Sign Up with Google Maps Region Handlers
@@ -997,8 +1674,10 @@ export default function App() {
         const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
         const newStudent: StudentParticipant = {
           id: account.id,
+          ownerUid: firebaseUser?.uid ?? account.id,
           name: account.fullName.split(' ')[0],
           fullName: account.fullName,
+          avatarUrl: account.avatarUrl,
           avatarVariant: 'bilal',
           isMuted: true,
           isCameraOn: true,
@@ -1007,8 +1686,10 @@ export default function App() {
           targetAyahEnd: Math.min(selectedSurahMaxAyah, startAyah + 2),
           location: account.region.label,
           hasHandRaised: false,
-          lastPaymentDate: account.lastPaymentDate ?? getTodayIso(),
           paymentPlan: courseConfig.billingCycle,
+          paidMonths: [],
+          accessTier: account.accessTier ?? 'free-preview',
+          approvalStatus: account.approvalStatus ?? 'pending',
         };
         setStudents((prev) => [...prev, newStudent]);
         setPreviewStudentId(newStudent.id);
@@ -1025,8 +1706,9 @@ export default function App() {
       return;
     }
 
-    const accountId = `student-${payment.id}`;
+    const accountId = payment.studentId || `student-${payment.id}`;
     const todayIso = getTodayIso();
+    const currentMonth = getMonthKey(todayIso);
     const account: AuthUserAccount = {
       id: accountId,
       fullName: payment.fullName,
@@ -1034,15 +1716,30 @@ export default function App() {
       role: 'student',
       region: payment.region,
       paymentVerified: true,
+      accessTier: 'paid',
+      approvalStatus: 'approved',
       lastPaymentDate: todayIso,
     };
 
+    const existingAccount = registeredAccounts.find(
+      (a) =>
+        a.id === accountId ||
+        a.email.toLowerCase() === payment.email.toLowerCase()
+    );
     setRegisteredAccounts((prev) => {
-      const exists = prev.some(
-        (a) => a.email.toLowerCase() === payment.email.toLowerCase()
-      );
-      return exists ? prev : [account, ...prev];
+      if (existingAccount) {
+        return prev.map((a) =>
+          a.id === existingAccount.id ? { ...a, ...account, id: existingAccount.id } : a
+        );
+      }
+      return [account, ...prev];
     });
+    if (isFirebaseAdmin) {
+      void upsertUserProfileDoc(
+        existingAccount ? { ...account, id: existingAccount.id } : account,
+        !existingAccount
+      );
+    }
 
     const clampedStart = Math.min(
       Math.max(1, payment.targetAyahStart),
@@ -1053,23 +1750,43 @@ export default function App() {
       selectedSurahMaxAyah
     );
 
-    setStudents((prev) => {
-      const exists = prev.some(
-        (s) => s.fullName.toLowerCase() === payment.fullName.toLowerCase()
+    const existingStudent = students.find(
+      (s) =>
+        s.id === accountId ||
+        s.fullName.toLowerCase() === payment.fullName.toLowerCase()
+    );
+
+    if (existingStudent) {
+      const nextPaidMonths = Array.from(
+        new Set([...(existingStudent.paidMonths ?? []), currentMonth])
       );
-      if (exists) {
-        return prev.map((s) =>
-          s.fullName.toLowerCase() === payment.fullName.toLowerCase()
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === existingStudent.id
             ? {
                 ...s,
                 lastPaymentDate: todayIso,
                 paymentPlan: courseConfig.billingCycle,
+                paidMonths: nextPaidMonths,
+                accessTier: 'paid',
+                approvalStatus: 'approved',
               }
             : s
-        );
+        )
+      );
+      if (isFirebaseAdmin) {
+        void patchStudentFields(existingStudent.id, {
+          lastPaymentDate: todayIso,
+          paymentPlan: courseConfig.billingCycle,
+          paidMonths: nextPaidMonths,
+          accessTier: 'paid',
+          approvalStatus: 'approved',
+        });
       }
+    } else {
       const newStudent: StudentParticipant = {
         id: accountId,
+        ownerUid: accountId.startsWith('student-') ? undefined : accountId,
         name: payment.fullName.split(' ')[0],
         fullName: payment.fullName,
         avatarVariant: 'zainab',
@@ -1083,28 +1800,38 @@ export default function App() {
           payment.joinQueueImmediately && !classroomSettings.queueLocked,
         lastPaymentDate: todayIso,
         paymentPlan: courseConfig.billingCycle,
+        paidMonths: [currentMonth],
+        accessTier: 'paid',
+        approvalStatus: 'approved',
       };
-      return [...prev, newStudent];
-    });
+      setStudents((prev) => [...prev, newStudent]);
+      if (isFirebaseAdmin) {
+        void saveStudentDoc(newStudent, true);
+      }
+    }
 
-    setTilawatGoals((prev) => {
-      if (prev[accountId]) return prev;
-      return {
-        ...prev,
-        [accountId]: {
-          studentId: accountId,
-          dailyTarget: 10,
-          memorizedCount: 0,
-          reviewedCount: 0,
-          loggedAyahNumbers: [],
-        },
+    if (!tilawatGoals[accountId]) {
+      const newGoal: StudentTilawatGoal = {
+        studentId: accountId,
+        dailyTarget: 10,
+        memorizedCount: 0,
+        reviewedCount: 0,
+        loggedAyahNumbers: [],
       };
-    });
+      setTilawatGoals((prev) => ({ ...prev, [accountId]: newGoal }));
+      if (isFirebaseAdmin) {
+        void saveGoalDoc(newGoal, true);
+      }
+    }
 
     if (payment.joinQueueImmediately && !classroomSettings.queueLocked) {
-      setQueueIds((prev) =>
-        prev.includes(accountId) ? prev : [...prev, accountId]
-      );
+      const nextQueue = queueIds.includes(accountId)
+        ? queueIds
+        : [...queueIds, accountId];
+      setQueueIds(nextQueue);
+      if (isFirebaseAdmin) {
+        syncClassroomLive({ queueIds: nextQueue });
+      }
     }
 
     if (setAsCurrentUser) {
@@ -1123,7 +1850,9 @@ export default function App() {
     };
     setRegisteredAccounts((prev) => {
       const exists = prev.some(
-        (a) => a.email.toLowerCase() === accountWithStatus.email.toLowerCase()
+        (a) =>
+          a.id === accountWithStatus.id ||
+          a.email.toLowerCase() === accountWithStatus.email.toLowerCase()
       );
       return exists ? prev : [accountWithStatus, ...prev];
     });
@@ -1141,8 +1870,10 @@ export default function App() {
 
       const previewStudent: StudentParticipant = {
         id: accountWithStatus.id,
+        ownerUid: accountWithStatus.id,
         name: accountWithStatus.fullName.split(' ')[0],
         fullName: accountWithStatus.fullName,
+        avatarUrl: accountWithStatus.avatarUrl,
         avatarVariant: 'zainab',
         isMuted: true,
         isCameraOn: true,
@@ -1165,6 +1896,7 @@ export default function App() {
         ...prev,
         [accountWithStatus.id]: {
           studentId: accountWithStatus.id,
+          ownerUid: accountWithStatus.id,
           dailyTarget: 10,
           memorizedCount: 0,
           reviewedCount: 0,
@@ -1188,9 +1920,9 @@ export default function App() {
     } else {
       setPendingPaymentCount((c) => c + 1);
     }
-    if (adminToken) {
-      setPaymentRequests((prev) => [enrollment, ...prev]);
-    }
+    setPaymentRequests((prev) =>
+      prev.some((p) => p.id === enrollment.id) ? prev : [enrollment, ...prev]
+    );
   };
 
   const handleStudentRenewalSubmitted = (
@@ -1203,14 +1935,21 @@ export default function App() {
     } else {
       setPendingPaymentCount((c) => c + 1);
     }
-    if (adminToken) {
-      setPaymentRequests((prev) => [enrollment, ...prev]);
-    }
+    setPaymentRequests((prev) =>
+      prev.some((p) => p.id === enrollment.id) ? prev : [enrollment, ...prev]
+    );
   };
 
   const handleSaveCourseConfig = async (
     nextConfig: CourseConfig
   ): Promise<boolean> => {
+    if (isFirebaseAdmin) {
+      await saveCourseConfigDoc(nextConfig);
+      setCourseConfig(nextConfig);
+      syncClassroomLive({ courseTitle: nextConfig.courseTitle });
+      return true;
+    }
+
     if (!adminToken) return false;
     try {
       const res = await fetch('/api/course/config', {
@@ -1236,6 +1975,25 @@ export default function App() {
   };
 
   const handleApprovePayment = async (paymentId: string): Promise<void> => {
+    const targetPayment = paymentRequests.find((p) => p.id === paymentId);
+    if (isFirebaseAdmin) {
+      await updatePaymentStatusDoc(paymentId, 'approved');
+      setPaymentRequests((prev) => {
+        const next = prev.map((p) =>
+          p.id === paymentId ? { ...p, status: 'approved' as const } : p
+        );
+        setPendingPaymentCount(next.filter((p) => p.status === 'pending').length);
+        return next;
+      });
+      if (targetPayment) {
+        enrollPaidStudentFromPayment(
+          { ...targetPayment, status: 'approved' },
+          false
+        );
+      }
+      return;
+    }
+
     if (!adminToken) return;
     try {
       const res = await fetch(`/api/admin/payments/${paymentId}/approve`, {
@@ -1251,12 +2009,8 @@ export default function App() {
       const data = (await res.json()) as { payment?: PaymentEnrollmentRequest };
       if (data.payment) {
         setPaymentRequests((prev) => {
-          const next = prev.map((p) =>
-            p.id === paymentId ? data.payment! : p
-          );
-          setPendingPaymentCount(
-            next.filter((p) => p.status === 'pending').length
-          );
+          const next = prev.map((p) => (p.id === paymentId ? data.payment! : p));
+          setPendingPaymentCount(next.filter((p) => p.status === 'pending').length);
           return next;
         });
         enrollPaidStudentFromPayment(data.payment, false);
@@ -1267,6 +2021,18 @@ export default function App() {
   };
 
   const handleRejectPayment = async (paymentId: string): Promise<void> => {
+    if (isFirebaseAdmin) {
+      await updatePaymentStatusDoc(paymentId, 'rejected');
+      setPaymentRequests((prev) => {
+        const next = prev.map((p) =>
+          p.id === paymentId ? { ...p, status: 'rejected' as const } : p
+        );
+        setPendingPaymentCount(next.filter((p) => p.status === 'pending').length);
+        return next;
+      });
+      return;
+    }
+
     if (!adminToken) return;
     try {
       const res = await fetch(`/api/admin/payments/${paymentId}/reject`, {
@@ -1282,12 +2048,8 @@ export default function App() {
       const data = (await res.json()) as { payment?: PaymentEnrollmentRequest };
       if (data.payment) {
         setPaymentRequests((prev) => {
-          const next = prev.map((p) =>
-            p.id === paymentId ? data.payment! : p
-          );
-          setPendingPaymentCount(
-            next.filter((p) => p.status === 'pending').length
-          );
+          const next = prev.map((p) => (p.id === paymentId ? data.payment! : p));
+          setPendingPaymentCount(next.filter((p) => p.status === 'pending').length);
           return next;
         });
       }
@@ -1310,50 +2072,64 @@ export default function App() {
 
     if (source === 'account') {
       const targetAcc = registeredAccounts.find((a) => a.id === id);
+      const updatedAccount: AuthUserAccount | null = targetAcc
+        ? {
+            ...targetAcc,
+            approvalStatus: 'approved',
+            paymentVerified: true,
+            accessTier: 'paid',
+            lastPaymentDate: todayIso,
+          }
+        : null;
+
       setRegisteredAccounts((prev) =>
-        prev.map((acc) =>
-          acc.id === id
-            ? {
-                ...acc,
-                approvalStatus: 'approved',
-                paymentVerified: true,
-                accessTier: 'paid',
-                lastPaymentDate: todayIso,
-              }
-            : acc
-        )
+        prev.map((acc) => (acc.id === id && updatedAccount ? updatedAccount : acc))
       );
 
+      if (updatedAccount && isFirebaseAdmin) {
+        void upsertUserProfileDoc(updatedAccount, false);
+      }
+
       if (targetAcc) {
-        setStudents((prev) => {
-          const exists = prev.some(
-            (s) =>
-              s.id === id ||
-              s.fullName.trim().toLowerCase() ===
-                targetAcc.fullName.trim().toLowerCase()
+        const existingStudent = students.find(
+          (s) =>
+            s.id === id ||
+            s.fullName.trim().toLowerCase() ===
+              targetAcc.fullName.trim().toLowerCase()
+        );
+        if (existingStudent) {
+          const nextPaidMonths = Array.from(
+            new Set([...(existingStudent.paidMonths ?? []), currentMonth])
           );
-          if (exists) {
-            return prev.map((s) =>
-              s.id === id ||
-              s.fullName.trim().toLowerCase() ===
-                targetAcc.fullName.trim().toLowerCase()
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.id === existingStudent.id
                 ? {
                     ...s,
                     approvalStatus: 'approved',
                     accessTier: 'paid',
                     lastPaymentDate: todayIso,
-                    paidMonths: Array.from(
-                      new Set([...(s.paidMonths ?? []), currentMonth])
-                    ),
+                    paidMonths: nextPaidMonths,
                   }
                 : s
-            );
+            )
+          );
+          if (isFirebaseAdmin) {
+            void patchStudentFields(existingStudent.id, {
+              approvalStatus: 'approved',
+              accessTier: 'paid',
+              lastPaymentDate: todayIso,
+              paidMonths: nextPaidMonths,
+            });
           }
+        } else {
           const startAyah = Math.min(activeAyah, selectedSurahMaxAyah);
           const approvedStudent: StudentParticipant = {
             id: targetAcc.id,
+            ownerUid: targetAcc.id.startsWith('student-') ? undefined : targetAcc.id,
             name: targetAcc.fullName.split(' ')[0],
             fullName: targetAcc.fullName,
+            avatarUrl: targetAcc.avatarUrl,
             avatarVariant: 'bilal',
             isMuted: true,
             isCameraOn: true,
@@ -1368,28 +2144,34 @@ export default function App() {
             accessTier: 'paid',
             approvalStatus: 'approved',
           };
-          return [...prev, approvedStudent];
-        });
+          setStudents((prev) => [...prev, approvedStudent]);
+          if (isFirebaseAdmin) {
+            void saveStudentDoc(approvedStudent, true);
+          }
+        }
 
-        setTilawatGoals((prev) => {
-          if (prev[targetAcc.id]) return prev;
-          return {
-            ...prev,
-            [targetAcc.id]: {
-              studentId: targetAcc.id,
-              dailyTarget: 10,
-              memorizedCount: 0,
-              reviewedCount: 0,
-              loggedAyahNumbers: [],
-            },
+        if (!tilawatGoals[targetAcc.id]) {
+          const newGoal: StudentTilawatGoal = {
+            studentId: targetAcc.id,
+            dailyTarget: 10,
+            memorizedCount: 0,
+            reviewedCount: 0,
+            loggedAyahNumbers: [],
           };
-        });
+          setTilawatGoals((prev) => ({ ...prev, [targetAcc.id]: newGoal }));
+          if (isFirebaseAdmin) {
+            void saveGoalDoc(newGoal, true);
+          }
+        }
       }
       return;
     }
 
     // source === 'student'
     const targetSt = students.find((s) => s.id === id);
+    const nextPaidMonths = Array.from(
+      new Set([...(targetSt?.paidMonths ?? []), currentMonth])
+    );
     setStudents((prev) =>
       prev.map((s) =>
         s.id === id
@@ -1398,29 +2180,41 @@ export default function App() {
               approvalStatus: 'approved',
               accessTier: 'paid',
               lastPaymentDate: todayIso,
-              paidMonths: Array.from(
-                new Set([...(s.paidMonths ?? []), currentMonth])
-              ),
+              paidMonths: nextPaidMonths,
             }
           : s
       )
     );
+    if (isFirebaseAdmin && targetSt) {
+      void patchStudentFields(id, {
+        approvalStatus: 'approved',
+        accessTier: 'paid',
+        lastPaymentDate: todayIso,
+        paidMonths: nextPaidMonths,
+      });
+    }
     if (targetSt) {
-      setRegisteredAccounts((prev) =>
-        prev.map((acc) =>
+      const matchingAcc = registeredAccounts.find(
+        (acc) =>
           acc.id === id ||
           acc.fullName.trim().toLowerCase() ===
             targetSt.fullName.trim().toLowerCase()
-            ? {
-                ...acc,
-                approvalStatus: 'approved',
-                paymentVerified: true,
-                accessTier: 'paid',
-                lastPaymentDate: todayIso,
-              }
-            : acc
-        )
       );
+      if (matchingAcc) {
+        const updatedAcc: AuthUserAccount = {
+          ...matchingAcc,
+          approvalStatus: 'approved',
+          paymentVerified: true,
+          accessTier: 'paid',
+          lastPaymentDate: todayIso,
+        };
+        setRegisteredAccounts((prev) =>
+          prev.map((acc) => (acc.id === matchingAcc.id ? updatedAcc : acc))
+        );
+        if (isFirebaseAdmin) {
+          void upsertUserProfileDoc(updatedAcc, false);
+        }
+      }
     }
   };
 
@@ -1440,20 +2234,31 @@ export default function App() {
       .toLowerCase();
 
     setRegisteredAccounts((prev) =>
-      prev.map((acc) =>
-        acc.id === id ||
-        (matchName && acc.fullName.trim().toLowerCase() === matchName)
-          ? { ...acc, approvalStatus: 'rejected' }
-          : acc
-      )
+      prev.map((acc) => {
+        if (
+          acc.id === id ||
+          (matchName && acc.fullName.trim().toLowerCase() === matchName)
+        ) {
+          const updated = { ...acc, approvalStatus: 'rejected' as const };
+          if (isFirebaseAdmin) void upsertUserProfileDoc(updated, false);
+          return updated;
+        }
+        return acc;
+      })
     );
     setStudents((prev) =>
-      prev.map((s) =>
-        s.id === id ||
-        (matchName && s.fullName.trim().toLowerCase() === matchName)
-          ? { ...s, approvalStatus: 'rejected' }
-          : s
-      )
+      prev.map((s) => {
+        if (
+          s.id === id ||
+          (matchName && s.fullName.trim().toLowerCase() === matchName)
+        ) {
+          if (isFirebaseAdmin) {
+            void patchStudentFields(s.id, { approvalStatus: 'rejected' });
+          }
+          return { ...s, approvalStatus: 'rejected' };
+        }
+        return s;
+      })
     );
   };
 
@@ -1467,6 +2272,9 @@ export default function App() {
       } catch {
         // Ignore network failure on logout
       }
+    }
+    if (isFirebaseAdmin) {
+      await signOutFirebaseUser();
     }
     setAdminToken(null);
     setAdminStatus((prev) => ({ ...prev, isAuthenticated: false }));
@@ -1511,20 +2319,32 @@ export default function App() {
       paymentPlan: courseConfig.billingCycle,
       paidMonths: tier === 'paid' ? [getMonthKey(todayIso)] : [],
       accessTier: tier,
+      approvalStatus: tier === 'paid' ? 'approved' : 'pending',
     };
+    const newGoal: StudentTilawatGoal = {
+      studentId: id,
+      dailyTarget: 10,
+      memorizedCount: 0,
+      reviewedCount: 0,
+      loggedAyahNumbers: [],
+    };
+    const nextQueue =
+      payload.joinQueue && !classroomSettings.queueLocked
+        ? [...queueIds, id]
+        : queueIds;
+
     setStudents((prev) => [...prev, newStudent]);
-    setTilawatGoals((prev) => ({
-      ...prev,
-      [id]: {
-        studentId: id,
-        dailyTarget: 10,
-        memorizedCount: 0,
-        reviewedCount: 0,
-        loggedAyahNumbers: [],
-      },
-    }));
-    if (payload.joinQueue && !classroomSettings.queueLocked) {
-      setQueueIds((prev) => [...prev, id]);
+    setTilawatGoals((prev) => ({ ...prev, [id]: newGoal }));
+    if (nextQueue !== queueIds) {
+      setQueueIds(nextQueue);
+    }
+
+    if (isFirebaseAdmin) {
+      void saveStudentDoc(newStudent, true);
+      void saveGoalDoc(newGoal, true);
+      if (nextQueue !== queueIds) {
+        syncClassroomLive({ queueIds: nextQueue });
+      }
     }
   };
 
@@ -1577,6 +2397,7 @@ export default function App() {
         paymentPlan: courseConfig.billingCycle,
         paidMonths: item.accessTier === 'paid' ? [currentMonth] : [],
         accessTier: item.accessTier,
+        approvalStatus: item.accessTier === 'paid' ? 'approved' : 'pending',
       });
 
       if (item.joinQueue && !classroomSettings.queueLocked) {
@@ -1587,26 +2408,43 @@ export default function App() {
     if (newStudents.length === 0) return;
 
     setStudents((prev) => [...prev, ...newStudents]);
+    const newGoals: StudentTilawatGoal[] = [];
     setTilawatGoals((prev) => {
       const next = { ...prev };
       for (const st of newStudents) {
         if (!next[st.id]) {
-          next[st.id] = {
+          const g: StudentTilawatGoal = {
             studentId: st.id,
             dailyTarget: 10,
             memorizedCount: 0,
             reviewedCount: 0,
             loggedAyahNumbers: [],
           };
+          next[st.id] = g;
+          newGoals.push(g);
         }
       }
       return next;
     });
+
+    const nextQueue =
+      addedIds.length > 0
+        ? [...queueIds, ...addedIds.filter((id) => !queueIds.includes(id))]
+        : queueIds;
     if (addedIds.length > 0) {
-      setQueueIds((prev) => [
-        ...prev,
-        ...addedIds.filter((id) => !prev.includes(id)),
-      ]);
+      setQueueIds(nextQueue);
+    }
+
+    if (isFirebaseAdmin) {
+      for (const st of newStudents) {
+        void saveStudentDoc(st, true);
+      }
+      for (const g of newGoals) {
+        void saveGoalDoc(g, true);
+      }
+      if (addedIds.length > 0) {
+        syncClassroomLive({ queueIds: nextQueue });
+      }
     }
   };
 
@@ -1615,19 +2453,22 @@ export default function App() {
     updates: { fullName?: string; location?: string; avatarUrl?: string }
   ) => {
     const targetStudent = students.find((s) => s.id === studentId);
+    const nextFullName = updates.fullName ?? targetStudent?.fullName ?? 'Student';
+    const nextFirstName = nextFullName.split(' ')[0] || targetStudent?.name || 'Student';
+
     setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const nextFullName = updates.fullName ?? s.fullName;
-        return {
-          ...s,
-          fullName: nextFullName,
-          name: nextFullName.split(' ')[0] || s.name,
-          location: updates.location ?? s.location,
-          avatarUrl:
-            updates.avatarUrl !== undefined ? updates.avatarUrl : s.avatarUrl,
-        };
-      })
+      prev.map((s) =>
+        s.id === studentId
+          ? {
+              ...s,
+              fullName: nextFullName,
+              name: nextFirstName,
+              location: updates.location ?? s.location,
+              avatarUrl:
+                updates.avatarUrl !== undefined ? updates.avatarUrl : s.avatarUrl,
+            }
+          : s
+      )
     );
 
     if (
@@ -1673,6 +2514,41 @@ export default function App() {
         return acc;
       })
     );
+
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin ||
+        targetStudent?.ownerUid === firebaseUser.uid ||
+        studentId === firebaseUser.uid)
+    ) {
+      void patchStudentFields(studentId, {
+        fullName: nextFullName,
+        name: nextFirstName,
+        location: updates.location,
+        avatarUrl: updates.avatarUrl,
+      });
+
+      const matchingUid =
+        currentUser?.id === studentId || studentId === firebaseUser.uid
+          ? firebaseUser.uid
+          : registeredAccounts.find((a) => a.id === studentId)?.id;
+      if (matchingUid) {
+        const baseRegion =
+          currentUser?.region ??
+          registeredAccounts.find((a) => a.id === matchingUid)?.region ?? {
+            label: updates.location || 'Dhaka, Bangladesh',
+            lat: 23.8103,
+            lng: 90.4125,
+          };
+        void patchUserProfileFields(matchingUid, {
+          fullName: updates.fullName,
+          region: updates.location
+            ? { ...baseRegion, label: updates.location }
+            : undefined,
+          avatarUrl: updates.avatarUrl,
+        });
+      }
+    }
   };
 
   const handleUpdateCurrentUserProfile = (updates: {
@@ -1682,6 +2558,8 @@ export default function App() {
   }) => {
     if (!currentUser) return;
     const prevName = currentUser.fullName;
+    const targetId = currentUser.id;
+
     setCurrentUser((prev) =>
       prev
         ? {
@@ -1694,7 +2572,7 @@ export default function App() {
     );
     setRegisteredAccounts((prev) =>
       prev.map((acc) =>
-        acc.id === currentUser.id
+        acc.id === targetId
           ? {
               ...acc,
               fullName: updates.fullName,
@@ -1704,9 +2582,12 @@ export default function App() {
           : acc
       )
     );
+    const matchedStudent = students.find(
+      (s) => s.id === targetId || s.fullName === prevName
+    );
     setStudents((prev) =>
       prev.map((s) =>
-        s.id === currentUser.id || s.fullName === prevName
+        s.id === targetId || s.fullName === prevName
           ? {
               ...s,
               fullName: updates.fullName,
@@ -1717,44 +2598,84 @@ export default function App() {
           : s
       )
     );
+
+    if (
+      firebaseUser &&
+      (isFirebaseAdmin || targetId === firebaseUser.uid)
+    ) {
+      void patchUserProfileFields(targetId, {
+        fullName: updates.fullName,
+        region: updates.region,
+        avatarUrl: updates.avatarUrl,
+      });
+      if (
+        matchedStudent &&
+        (isFirebaseAdmin || matchedStudent.ownerUid === firebaseUser.uid)
+      ) {
+        void patchStudentFields(matchedStudent.id, {
+          fullName: updates.fullName,
+          name: updates.fullName.split(' ')[0] || matchedStudent.name,
+          location: updates.region.label,
+          avatarUrl: updates.avatarUrl,
+        });
+      }
+    }
   };
 
   const handleSelectActiveCourse = (course: CourseCatalogItem) => {
-    setCourseConfig((prev) => ({
-      ...prev,
+    const nextConfig: CourseConfig = {
+      ...courseConfig,
       courseTitle: course.title,
       priceBdt: course.priceBdt,
       priceUsd: course.priceUsd,
       billingCycle: course.billingCycle,
-    }));
+    };
+    setCourseConfig(nextConfig);
     handleSelectSurah(course.featuredSurahId);
+    if (isFirebaseAdmin) {
+      void saveCourseConfigDoc(nextConfig);
+      syncClassroomLive({
+        courseTitle: course.title,
+        selectedSurahId: course.featuredSurahId,
+      });
+    }
   };
 
   const handleToggleCourseActive = (courseId: string) => {
-    setCourses((prev) =>
-      prev.map((c) => (c.id === courseId ? { ...c, isActive: !c.isActive } : c))
-    );
+    const target = courses.find((c) => c.id === courseId);
+    if (!target) return;
+    const updated: CourseCatalogItem = { ...target, isActive: !target.isActive };
+    setCourses((prev) => prev.map((c) => (c.id === courseId ? updated : c)));
+    if (isFirebaseAdmin) {
+      void saveCourseDoc(updated, false);
+    }
   };
 
   const handleAddCourse = (
     payload: Omit<CourseCatalogItem, 'id' | 'enrolledCount'>
   ) => {
-    setCourses((prev) => [
-      {
-        ...payload,
-        id: `course-${Date.now()}`,
-        enrolledCount: 1,
-      },
-      ...prev,
-    ]);
+    const newCourse: CourseCatalogItem = {
+      ...payload,
+      id: `course-${Date.now()}`,
+      enrolledCount: 1,
+    };
+    setCourses((prev) => [newCourse, ...prev]);
+    if (isFirebaseAdmin) {
+      void saveCourseDoc(newCourse, true);
+    }
   };
 
   const handleRemoveStudent = (studentId: string) => {
+    const nextQueue = queueIds.filter((id) => id !== studentId);
     setStudents((prev) => prev.filter((s) => s.id !== studentId));
-    setQueueIds((prev) => prev.filter((id) => id !== studentId));
+    setQueueIds(nextQueue);
     if (previewStudentId === studentId) {
       const remaining = students.find((s) => s.id !== studentId);
       if (remaining) setPreviewStudentId(remaining.id);
+    }
+    if (isFirebaseAdmin) {
+      void deleteStudentDoc(studentId);
+      syncClassroomLive({ queueIds: nextQueue });
     }
   };
 
@@ -1762,13 +2683,18 @@ export default function App() {
     role === 'ustad'
       ? { isMicOn: !ustad.isMuted, isCameraOn: ustad.isCameraOn }
       : (() => {
-          const st = students.find((s) => s.id === previewStudentId) ?? students[1];
-          return { isMicOn: !st.isMuted, isCameraOn: st.isCameraOn };
+          const st =
+            students.find((s) => s.id === previewStudentId) ??
+            students[1] ??
+            students[0];
+          return st
+            ? { isMicOn: !st.isMuted, isCameraOn: st.isCameraOn }
+            : { isMicOn: false, isCameraOn: false };
         })();
 
   const handleToggleCurrentMic = () => {
     if (role === 'ustad') {
-      setUstad((prev) => ({ ...prev, isMuted: !prev.isMuted }));
+      handleUpdateUstadProfile({ isMuted: !ustad.isMuted });
     } else {
       handleToggleStudentMute(previewStudentId);
     }
@@ -1776,7 +2702,7 @@ export default function App() {
 
   const handleToggleCurrentCamera = () => {
     if (role === 'ustad') {
-      setUstad((prev) => ({ ...prev, isCameraOn: !prev.isCameraOn }));
+      handleUpdateUstadProfile({ isCameraOn: !ustad.isCameraOn });
     } else {
       handleToggleStudentCam(previewStudentId);
     }
@@ -1794,10 +2720,15 @@ export default function App() {
               className="w-full h-full object-cover"
             />
           </div>
-          <h1 className="text-xl font-bold text-emerald-950 dark:text-emerald-100">You Left the Live Session</h1>
+          <h1 className="text-xl font-bold text-emerald-950 dark:text-emerald-100">
+            You Left the Live Session
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
             JazakAllahu Khayran for attending {ustad.name}&rsquo;s Tilawat circle on{' '}
-            <span className="font-semibold text-emerald-900 dark:text-emerald-300">{selectedSurah.name}</span>.
+            <span className="font-semibold text-emerald-900 dark:text-emerald-300">
+              {selectedSurah.name}
+            </span>
+            .
           </p>
           <button
             type="button"
@@ -1840,7 +2771,7 @@ export default function App() {
         onChangeWorkspaceView={(view) => {
           setWorkspaceView(view);
           if (view === 'student-dashboard') setRole('student');
-          if (view === 'admin-dashboard' && adminToken) setRole('ustad');
+          if (view === 'admin-dashboard' && isAdminAuthenticated) setRole('ustad');
         }}
         lessonTitle={`${selectedSurah.name} — ${selectedSurah.lessonRangeLabel}`}
         sessionSeconds={sessionSeconds}
@@ -1850,14 +2781,14 @@ export default function App() {
         publishedVideoCount={publishedVideos.length}
         coursesCount={courses.filter((c) => c.isActive).length}
         currentUser={currentUser}
-        isAdminAuthenticated={Boolean(adminToken)}
+        isAdminAuthenticated={isAdminAuthenticated}
         courseConfig={courseConfig}
         pendingPaymentCount={pendingPaymentCount}
         isDarkMode={isDarkMode}
         onToggleDarkMode={() => setIsDarkMode((prev) => !prev)}
         onOpenCoursesModal={() => setAllCoursesOpen(true)}
         onOpenAdminPanel={() => {
-          if (adminToken) {
+          if (isAdminAuthenticated) {
             setAdminPanelOpen(true);
           } else {
             setWorkspaceView('admin-dashboard');
@@ -1913,7 +2844,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Signed-in Student Region Pill / Bar */}
+      {/* Signed-in Student Region Bar */}
       {currentUser && (
         <div className="w-full max-w-[1520px] mx-auto px-4 lg:px-6 pt-3">
           <div className="rounded-xl px-4 py-2 bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-400/25 text-emerald-950 dark:text-emerald-100 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1949,12 +2880,10 @@ export default function App() {
                 {classroomSettings.announcement}
               </span>
             </div>
-            {Boolean(adminToken) && (
+            {isAdminAuthenticated && (
               <button
                 type="button"
-                onClick={() =>
-                  setClassroomSettings((prev) => ({ ...prev, announcement: '' }))
-                }
+                onClick={() => handleUpdateClassroomSettings({ announcement: '' })}
                 className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline shrink-0"
               >
                 Clear
@@ -1994,7 +2923,7 @@ export default function App() {
           onLogActiveAyah={handleLogActiveAyah}
           onChangeDailyTarget={handleChangeDailyTarget}
           onSelectSurah={handleSelectSurah}
-          onSelectAyah={setActiveAyah}
+          onSelectAyah={handleSelectAyah}
           onChangeTranslation={setTranslationLang}
           onToggleTajweed={() => setTajweedEnabled((prev) => !prev)}
           onChangeFontScale={(delta) =>
@@ -2025,7 +2954,7 @@ export default function App() {
           }}
         />
       ) : workspaceView === 'admin-dashboard' ? (
-        adminToken ? (
+        isAdminAuthenticated ? (
           <AdminDashboard
             ustad={ustad}
             students={students}
@@ -2043,12 +2972,13 @@ export default function App() {
             selectedSurah={selectedSurah}
             activeAyah={activeAyah}
             isDarkMode={isDarkMode}
-            onUpdateUstadProfile={(partial) =>
-              setUstad((prev) => ({ ...prev, ...partial }))
-            }
+            cloudSeeded={cloudSeeded}
+            isSeedingCloud={isSeedingCloud}
+            onSeedDatabase={isFirebaseAdmin ? handleSeedDatabase : undefined}
+            onUpdateUstadProfile={handleUpdateUstadProfile}
             onToggleRecording={handleToggleRecording}
             onSelectSurah={handleSelectSurah}
-            onSelectAyah={setActiveAyah}
+            onSelectAyah={handleSelectAyah}
             onNextSerial={handleNextSerial}
             onPublishVideo={handlePublishVideo}
             onToggleVideoStatus={handleToggleVideoStatus}
@@ -2057,9 +2987,7 @@ export default function App() {
               setPreviewVideoItem(vid);
               setVideosModalOpen(true);
             }}
-            onUpdateSettings={(partial) =>
-              setClassroomSettings((prev) => ({ ...prev, ...partial }))
-            }
+            onUpdateSettings={handleUpdateClassroomSettings}
             onSaveCourseConfig={handleSaveCourseConfig}
             onToggleCourseActive={handleToggleCourseActive}
             onSelectActiveCourse={handleSelectActiveCourse}
@@ -2090,6 +3018,8 @@ export default function App() {
           />
         ) : (
           <AdminAuthGate
+            firebaseUser={firebaseUser}
+            isFirebaseAdmin={isFirebaseAdmin}
             status={adminStatus}
             onAuthenticated={(token) => {
               setAdminToken(token);
@@ -2100,6 +3030,7 @@ export default function App() {
               }));
               setRole('ustad');
             }}
+            onGoogleAdminAuthenticated={() => setRole('ustad')}
             onBackToClassroom={() => setWorkspaceView('classroom')}
           />
         )
@@ -2160,11 +3091,11 @@ export default function App() {
                   previewStudentId={previewStudentId}
                   ustadFeedClips={publishedVideos}
                   onSelectUstadVideoUrl={(url) =>
-                    setUstad((prev) => ({ ...prev, videoUrl: url }))
+                    handleUpdateUstadProfile({ videoUrl: url })
                   }
                   onToggleStudentMute={handleToggleStudentMute}
                   onToggleUstadSpeaking={() =>
-                    setUstad((prev) => ({ ...prev, isSpeaking: !prev.isSpeaking }))
+                    handleUpdateUstadProfile({ isSpeaking: !ustad.isSpeaking })
                   }
                   onOpenFullscreenUstad={() => setFullscreenUstadOpen(true)}
                 />
@@ -2192,7 +3123,7 @@ export default function App() {
                     classroomSettings.hideTranslationForMemorization
                   }
                   onSelectSurah={handleSelectSurah}
-                  onSelectAyah={setActiveAyah}
+                  onSelectAyah={handleSelectAyah}
                   onChangeTranslation={setTranslationLang}
                   onToggleTajweed={() => setTajweedEnabled((prev) => !prev)}
                   onChangeFontScale={(delta) =>
@@ -2205,17 +3136,21 @@ export default function App() {
                   onNextSerial={handleNextSerial}
                   onPromoteStudent={handlePromoteStudentToFirst}
                   onChangeQuranViewMode={(mode) =>
-                    setClassroomSettings((prev) => ({ ...prev, quranViewMode: mode }))
+                    handleUpdateClassroomSettings({ quranViewMode: mode })
                   }
                   onToggleHideTranslation={() =>
-                    setClassroomSettings((prev) => ({
-                      ...prev,
+                    handleUpdateClassroomSettings({
                       hideTranslationForMemorization:
-                        !prev.hideTranslationForMemorization,
-                    }))
+                        !classroomSettings.hideTranslationForMemorization,
+                    })
                   }
                   onSendStamp={handleSendStamp}
-                  onDismissFeedback={() => setLatestFeedback(null)}
+                  onDismissFeedback={() => {
+                    setLatestFeedback(null);
+                    if (isFirebaseAdmin) {
+                      syncClassroomLive({ latestFeedback: null });
+                    }
+                  }}
                 />
               </div>
 
@@ -2312,13 +3247,14 @@ export default function App() {
         activeAyah={activeAyah}
         clips={publishedVideos}
         onSelectClipUrl={(url) =>
-          setUstad((prev) => ({ ...prev, videoUrl: url }))
+          handleUpdateUstadProfile({ videoUrl: url })
         }
         onClose={() => setFullscreenUstadOpen(false)}
       />
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
+        firebaseUser={firebaseUser}
         currentUser={currentUser}
         registeredAccounts={registeredAccounts}
         courseConfig={courseConfig}
@@ -2327,10 +3263,13 @@ export default function App() {
         onSignupSubmitted={handleSignupSubmitted}
         onFreePreviewSignup={handleFreePreviewSignup}
         onUpdateCurrentUserProfile={handleUpdateCurrentUserProfile}
-        onSignOut={() => setCurrentUser(null)}
+        onSignOut={() => {
+          void signOutFirebaseUser();
+          setCurrentUser(null);
+        }}
       />
       <UstadAdminModal
-        open={adminPanelOpen && Boolean(adminToken)}
+        open={adminPanelOpen && isAdminAuthenticated}
         onClose={() => setAdminPanelOpen(false)}
         videos={videos}
         students={students}
@@ -2345,9 +3284,7 @@ export default function App() {
           setPreviewVideoItem(vid);
           setVideosModalOpen(true);
         }}
-        onUpdateSettings={(partial) =>
-          setClassroomSettings((prev) => ({ ...prev, ...partial }))
-        }
+        onUpdateSettings={handleUpdateClassroomSettings}
         onToggleStudentMic={handleToggleStudentMute}
         onToggleStudentCam={handleToggleStudentCam}
         onPromoteStudent={handlePromoteStudentToFirst}
@@ -2359,7 +3296,7 @@ export default function App() {
         open={videosModalOpen}
         onClose={() => setVideosModalOpen(false)}
         videos={
-          adminToken
+          isAdminAuthenticated
             ? videos
             : publishedVideos.filter((v) =>
                 isVideoVisibleToStudent(

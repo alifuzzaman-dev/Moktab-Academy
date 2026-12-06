@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { type User } from 'firebase/auth';
 import {
   Camera,
   CheckCircle2,
@@ -6,15 +7,30 @@ import {
   CreditCard,
   LogIn,
   MapPin,
+  ShieldCheck,
   Smartphone,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
+  createPaymentRequestDoc,
+  patchStudentFields,
+  patchUserProfileFields,
+  saveGoalDoc,
+  saveStudentDoc,
+  upsertUserProfileDoc,
+} from '../lib/classroomSync';
+import {
+  auth,
+  compressAvatarDataUrl,
+  signInWithGooglePopup,
+} from '../lib/firebase';
+import {
   AuthUserAccount,
   CourseConfig,
   PaymentEnrollmentRequest,
   PaymentMethod,
+  StudentParticipant,
   StudentRegion,
 } from '../types/classroom';
 import { RegionMapPicker } from './RegionMapPicker';
@@ -22,6 +38,7 @@ import { RegionMapPicker } from './RegionMapPicker';
 interface AuthModalProps {
   open: boolean;
   initialMode?: 'login' | 'signup';
+  firebaseUser: User | null;
   currentUser: AuthUserAccount | null;
   registeredAccounts: AuthUserAccount[];
   courseConfig: CourseConfig;
@@ -49,6 +66,7 @@ const DEFAULT_REGION: StudentRegion = {
 export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   initialMode = 'signup',
+  firebaseUser,
   currentUser,
   registeredAccounts,
   courseConfig,
@@ -63,7 +81,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [signupPlan, setSignupPlan] = useState<'free-preview' | 'paid'>('free-preview');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [region, setRegion] = useState<StudentRegion>(DEFAULT_REGION);
   const [joinQueueImmediately, setJoinQueueImmediately] = useState(true);
   const [editProfileName, setEditProfileName] = useState(currentUser?.fullName ?? '');
@@ -140,6 +157,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [senderAccount, setSenderAccount] = useState('');
   const [transactionId, setTransactionId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [pendingReceipt, setPendingReceipt] =
     useState<PaymentEnrollmentRequest | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -159,15 +177,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setErrorMsg(null);
       setPendingReceipt(null);
       setProfileSavedNotice(false);
+      if (firebaseUser) {
+        if (!fullName && firebaseUser.displayName) {
+          setFullName(firebaseUser.displayName);
+        }
+        if (!email && firebaseUser.email) {
+          setEmail(firebaseUser.email);
+        }
+      }
       if (currentUser) {
         setEditProfileName(currentUser.fullName);
         setEditProfileRegion(currentUser.region);
         setEditProfileAvatar(currentUser.avatarUrl);
       }
     }
-  }, [open, initialMode, currentUser]);
+  }, [open, initialMode, currentUser, firebaseUser, fullName, email]);
 
-  const handleProfilePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleProfilePhotoChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -179,9 +207,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        setEditProfileAvatar(reader.result);
+        const compact = await compressAvatarDataUrl(reader.result);
+        setEditProfileAvatar(compact || reader.result);
         setErrorMsg(null);
       }
     };
@@ -193,55 +222,99 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const activeMethodMeta =
     enabledMethods.find((m) => m.id === paymentMethod) ?? enabledMethods[0];
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setErrorMsg(null);
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail || !password.trim()) {
-      setErrorMsg('Please enter both your email and password.');
-      return;
-    }
+    setGoogleBusy(true);
+    try {
+      const user = await signInWithGooglePopup();
+      if (user.displayName && !fullName) setFullName(user.displayName);
+      if (user.email && !email) setEmail(user.email);
 
-    const found = registeredAccounts.find(
-      (acc) => acc.email.toLowerCase() === trimmedEmail && acc.role === 'student'
-    );
-    if (found) {
-      onLoginSuccess(found);
-      onClose();
-      return;
-    }
-
-    if (courseConfig.requirePaymentToJoin) {
-      setErrorMsg(
-        'No verified enrolled student account found for this email. Please submit enrollment payment via bKash, Nagad, Rocket, or Bank/Card first.'
+      const matched = registeredAccounts.find(
+        (acc) =>
+          acc.id === user.uid ||
+          (user.email && acc.email.toLowerCase() === user.email.toLowerCase())
       );
-      return;
+
+      if (matched) {
+        onLoginSuccess(matched);
+        if (mode === 'login') {
+          onClose();
+        }
+      } else if (mode === 'login') {
+        const account: AuthUserAccount = {
+          id: user.uid,
+          fullName: user.displayName || 'MoktabAcademy Student',
+          email: (user.email || '').toLowerCase(),
+          role: 'student',
+          region: DEFAULT_REGION,
+          avatarUrl: user.photoURL || undefined,
+          paymentVerified: false,
+          accessTier: 'free-preview',
+          approvalStatus: 'pending',
+          registeredAt: 'Google Sign-In · Free Preview',
+        };
+        await upsertUserProfileDoc(account, true);
+        const studentDoc: StudentParticipant = {
+          id: user.uid,
+          ownerUid: user.uid,
+          name: account.fullName.split(' ')[0] || 'Student',
+          fullName: account.fullName,
+          avatarUrl: account.avatarUrl,
+          avatarVariant: 'bilal',
+          isMuted: true,
+          isCameraOn: true,
+          signalStrength: 4,
+          targetAyahStart: 1,
+          targetAyahEnd: 3,
+          location: account.region.label,
+          hasHandRaised: false,
+          paymentPlan: courseConfig.billingCycle,
+          paidMonths: [],
+          accessTier: 'free-preview',
+          approvalStatus: 'pending',
+        };
+        await saveStudentDoc(studentDoc, true);
+        await saveGoalDoc(
+          {
+            studentId: user.uid,
+            ownerUid: user.uid,
+            dailyTarget: 10,
+            memorizedCount: 0,
+            reviewedCount: 0,
+            loggedAyahNumbers: [],
+          },
+          true
+        );
+        onFreePreviewSignup(account);
+        onClose();
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Google Sign-In cancelled.';
+      setErrorMsg(msg);
+    } finally {
+      setGoogleBusy(false);
     }
-
-    const fallbackName = trimmedEmail
-      .split('@')[0]
-      .replace(/[._-]/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase());
-
-    onLoginSuccess({
-      id: `user-${Date.now()}`,
-      fullName: fallbackName || 'Enrolled Student',
-      email: trimmedEmail,
-      role: 'student',
-      region: DEFAULT_REGION,
-      paymentVerified: true,
-    });
-    onClose();
   };
 
   const handleSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!fullName.trim() || !email.trim() || password.trim().length < 4) {
-      setErrorMsg(
-        'Enter your full name, email, and a password (at least 4 characters).'
-      );
+    const resolvedName = (
+      fullName.trim() ||
+      firebaseUser?.displayName ||
+      ''
+    ).trim();
+    const resolvedEmail = (
+      email.trim() ||
+      firebaseUser?.email ||
+      ''
+    ).trim().toLowerCase();
+
+    if (!resolvedName || !resolvedEmail || !resolvedEmail.includes('@')) {
+      setErrorMsg('Please enter your full name and valid email address.');
       return;
     }
     if (!region.label.trim()) {
@@ -268,80 +341,150 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setSubmitting(true);
     try {
-      if (signupPlan === 'free-preview') {
-        const res = await fetch('/api/students/preview-signup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fullName: fullName.trim(),
-            email: email.trim().toLowerCase(),
-            region,
-          }),
-        });
-
-        const data = (await res.json()) as {
-          account?: AuthUserAccount;
-          error?: string;
-        };
-
-        if (!res.ok || !data.account) {
-          setErrorMsg(data.error || 'Unable to create free preview account.');
-          setSubmitting(false);
-          return;
-        }
-
-        onFreePreviewSignup(data.account);
-        setFullName('');
-        setEmail('');
-        setPassword('');
-        onClose();
-        return;
+      let activeUser = auth.currentUser;
+      if (!activeUser) {
+        activeUser = await signInWithGooglePopup();
       }
-
-      const currency = activeMethodMeta?.currency ?? 'BDT';
-      const res = await fetch('/api/payments/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: fullName.trim(),
-          email: email.trim().toLowerCase(),
-          region,
-          paymentMethod: activeMethodMeta?.id ?? 'bkash',
-          senderAccount: senderAccount.trim(),
-          transactionId: transactionId.trim(),
-          currency,
-          targetAyahStart: 1,
-          targetAyahEnd: 3,
-          joinQueueImmediately,
-        }),
-      });
-
-      const data = (await res.json()) as {
-        enrollment?: PaymentEnrollmentRequest;
-        enrolledImmediately?: boolean;
-        error?: string;
-      };
-
-      if (!res.ok || !data.enrollment) {
-        setErrorMsg(data.error || 'Unable to process enrollment payment.');
+      if (!activeUser) {
+        setErrorMsg('Please sign in with Google to save your enrollment.');
         setSubmitting(false);
         return;
       }
 
-      onSignupSubmitted(data.enrollment, Boolean(data.enrolledImmediately));
+      const uid = activeUser.uid;
+      const verifiedEmail = (activeUser.email || resolvedEmail).toLowerCase();
+
+      if (signupPlan === 'free-preview') {
+        const account: AuthUserAccount = {
+          id: uid,
+          fullName: resolvedName,
+          email: verifiedEmail,
+          role: 'student',
+          region,
+          avatarUrl: activeUser.photoURL || undefined,
+          paymentVerified: false,
+          accessTier: 'free-preview',
+          approvalStatus: 'pending',
+          registeredAt: 'Today · New Signup',
+        };
+
+        const alreadyUser = registeredAccounts.some((a) => a.id === uid);
+        if (alreadyUser) {
+          await patchUserProfileFields(uid, {
+            fullName: resolvedName,
+            region,
+            avatarUrl: activeUser.photoURL || undefined,
+          });
+          await patchStudentFields(uid, {
+            fullName: resolvedName,
+            name: resolvedName.split(' ')[0] || 'Student',
+            location: region.label,
+            avatarUrl: activeUser.photoURL || undefined,
+          });
+        } else {
+          await upsertUserProfileDoc(account, true);
+          const previewStudent: StudentParticipant = {
+            id: uid,
+            ownerUid: uid,
+            name: resolvedName.split(' ')[0] || 'Student',
+            fullName: resolvedName,
+            avatarUrl: activeUser.photoURL || undefined,
+            avatarVariant: 'zainab',
+            isMuted: true,
+            isCameraOn: true,
+            signalStrength: 4,
+            targetAyahStart: 1,
+            targetAyahEnd: 3,
+            location: region.label,
+            hasHandRaised: false,
+            paymentPlan: courseConfig.billingCycle,
+            paidMonths: [],
+            accessTier: 'free-preview',
+            approvalStatus: 'pending',
+          };
+          await saveStudentDoc(previewStudent, true);
+        }
+        await saveGoalDoc(
+          {
+            studentId: uid,
+            ownerUid: uid,
+            dailyTarget: 10,
+            memorizedCount: 0,
+            reviewedCount: 0,
+            loggedAyahNumbers: [],
+          },
+          !alreadyUser
+        );
+
+        onFreePreviewSignup(account);
+        setFullName('');
+        setEmail('');
+        onClose();
+        return;
+      }
+
+      // Ensure user & student base docs exist first before creating payment request
+      const alreadyUser = registeredAccounts.some((a) => a.id === uid);
+      if (!alreadyUser) {
+        const baseAccount: AuthUserAccount = {
+          id: uid,
+          fullName: resolvedName,
+          email: verifiedEmail,
+          role: 'student',
+          region,
+          avatarUrl: activeUser.photoURL || undefined,
+          paymentVerified: false,
+          accessTier: 'free-preview',
+          approvalStatus: 'pending',
+          registeredAt: 'Today · Payment Submitted',
+        };
+        await upsertUserProfileDoc(baseAccount, true);
+      }
+
+      const currency = activeMethodMeta?.currency ?? 'BDT';
+      const expectedAmount =
+        currency === 'USD' ? courseConfig.priceUsd : courseConfig.priceBdt;
+
+      const enrollment: PaymentEnrollmentRequest = {
+        id: `pay-${Date.now()}`,
+        fullName: resolvedName,
+        email: verifiedEmail,
+        region,
+        paymentMethod: activeMethodMeta?.id ?? 'bkash',
+        senderAccount: senderAccount.trim() || 'Free Pass',
+        transactionId: transactionId.trim().toUpperCase() || 'FREE-PASS',
+        amount: expectedAmount,
+        currency,
+        targetAyahStart: 1,
+        targetAyahEnd: 3,
+        joinQueueImmediately,
+        status: 'pending',
+        submittedAt: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        paymentType: 'enrollment',
+        studentId: uid,
+      };
+
+      await createPaymentRequestDoc(enrollment, uid);
+
+      onSignupSubmitted(enrollment, false);
       setFullName('');
       setEmail('');
-      setPassword('');
       setSenderAccount('');
       setTransactionId('');
-
-      if (data.enrolledImmediately) {
-        onClose();
-      } else {
-        setPendingReceipt(data.enrollment);
-      }
-    } catch {
-      setErrorMsg('Connection error while submitting enrollment.');
+      setPendingReceipt(enrollment);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to save enrollment to cloud database.';
+      setErrorMsg(
+        msg.includes('{')
+          ? 'Cloud permission check failed. Please sign in with a verified Google account.'
+          : msg
+      );
     } finally {
       setSubmitting(false);
     }
@@ -364,7 +507,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               Student Enrollment &amp; Classroom Account
             </h2>
             <p className="text-xs text-emerald-200 truncate">
-              Select your region on Google Maps and complete payment to join
+              Sign in with Google, pin your region on the map, and sync live across devices
             </p>
           </div>
           <button
@@ -417,7 +560,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </button>
           </div>
 
-          {currentUser && (
+          {(currentUser || firebaseUser) && (
             <button
               type="button"
               onClick={() => {
@@ -426,7 +569,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               }}
               className="text-[11px] font-semibold text-red-700 dark:text-rose-400 hover:underline pb-2 shrink-0"
             >
-              Sign Out ({currentUser.fullName.split(' ')[0]})
+              Sign Out ({(currentUser?.fullName || firebaseUser?.displayName || 'Account').split(' ')[0]})
             </button>
           )}
         </div>
@@ -438,6 +581,40 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {errorMsg}
             </div>
           )}
+
+          {/* Google Account Verification Banner */}
+          <div className="mb-4 rounded-2xl p-3.5 bg-[#FAF8F5] dark:bg-[#081511] border border-emerald-950/15 dark:border-emerald-400/20 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-950 dark:text-emerald-100 truncate">
+                  {firebaseUser
+                    ? `Google Connected: ${firebaseUser.email}`
+                    : 'Connect Google Account for Cloud Sync'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {firebaseUser
+                    ? 'Your turns, goals, and payments stay saved across devices.'
+                    : 'Sign in with Google to join live turns and save your profile.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={googleBusy}
+              onClick={() => void handleGoogleSignIn()}
+              className="btn-3d-emerald px-3.5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>
+                {googleBusy
+                  ? 'Signing in...'
+                  : firebaseUser
+                  ? 'Switch Google Account'
+                  : 'Sign in with Google'}
+              </span>
+            </button>
+          </div>
 
           {currentUser && onUpdateCurrentUserProfile && !pendingReceipt && (
             <div className="mb-5 rounded-2xl p-4 bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-300/70 dark:border-emerald-400/25 flex flex-col gap-3">
@@ -469,7 +646,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={handleProfilePhotoChange}
+                    onChange={(e) => void handleProfilePhotoChange(e)}
                     className="hidden"
                   />
                 </label>
@@ -499,7 +676,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {profileSavedNotice ? (
                   <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-                    Profile &amp; photo updated!
+                    Profile &amp; photo saved to cloud!
                   </span>
                 ) : (
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -533,7 +710,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <Clock className="w-6 h-6" />
               </div>
               <h3 className="text-base font-bold text-emerald-950 dark:text-emerald-100">
-                Payment Submitted — Awaiting Admin Approval
+                Payment Saved — Awaiting Admin Approval
               </h3>
               <p className="text-xs text-slate-700 dark:text-slate-300 max-w-md leading-relaxed">
                 JazakAllahu Khayran, <strong>{pendingReceipt.fullName}</strong>. Your{' '}
@@ -548,8 +725,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <span className="font-mono-tabular font-bold">
                   {pendingReceipt.transactionId}
                 </span>
-                ) has been sent to the Ustad Admin Dashboard. As soon as the Admin
-                verifies your payment, you will be added to the active student roster.
+                ) has been stored in the Ustad Admin Dashboard. As soon as the Admin
+                verifies your payment, your active student access syncs automatically.
               </p>
               <button
                 type="button"
@@ -564,7 +741,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           ) : mode === 'signup' ? (
             <form onSubmit={handleSignupSubmit} className="flex flex-col gap-4">
-              {/* Enrollment Plan Selector: Free Preview (No Payment) vs Full Paid Enrollment */}
+              {/* Enrollment Plan Selector */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -619,7 +796,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               {/* Personal Info */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
                     htmlFor="signup-name"
@@ -654,23 +831,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="signup-password"
-                    className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Password
-                  </label>
-                  <input
-                    id="signup-password"
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 4 chars"
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
-                  />
-                </div>
               </div>
 
               {/* Interactive Google Maps Region Selector */}
@@ -687,7 +847,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <RegionMapPicker value={region} onChange={setRegion} />
               </div>
 
-              {/* Course Price & Payment Checkout (Shown only when Paid Enrollment selected) */}
+              {/* Course Price & Payment Checkout */}
               {signupPlan === 'paid' && courseConfig.requirePaymentToJoin && (
                 <div className="rounded-2xl p-4 bg-[#F6F9F7] dark:bg-[#081511] border border-emerald-950/15 dark:border-emerald-400/20 flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -701,9 +861,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         {courseConfig.billingCycle === 'Monthly'
                           ? 'Monthly (30-Day Cycle)'
                           : 'Full Course (One-Time)'}
-                        {courseConfig.singlePaymentMethodOnly && activeMethodMeta
-                          ? ` · Single Method: ${activeMethodMeta.label}`
-                          : ''}
                       </p>
                     </div>
                     <div className="text-right">
@@ -828,7 +985,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {submitting
-                    ? 'Submitting...'
+                    ? 'Saving to Cloud...'
                     : signupPlan === 'free-preview'
                     ? 'Sign Up Free & Watch Selected Videos'
                     : courseConfig.requirePaymentToJoin
@@ -838,83 +995,54 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             </form>
           ) : (
-            <form onSubmit={handleLoginSubmit} className="flex flex-col gap-4">
-              <div>
-                <label
-                  htmlFor="login-email"
-                  className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Student Email Address
-                </label>
-                <input
-                  id="login-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="amina@moktabacademy.org"
-                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Password
-                </label>
-                <input
-                  id="login-password"
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-[#081511] border border-slate-200 dark:border-emerald-400/20 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
-                />
-              </div>
-
+            <div className="flex flex-col gap-4">
               <button
-                type="submit"
-                className="btn-3d-emerald w-full py-2.5 rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2"
+                type="button"
+                disabled={googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="btn-3d-emerald w-full py-3 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <LogIn className="w-4 h-4" />
-                <span>Sign In as Enrolled Student</span>
+                <span>
+                  {googleBusy
+                    ? 'Connecting Google Account...'
+                    : 'Sign In with Google Account'}
+                </span>
               </button>
 
-              {/* Quick Enrolled Student Account Switchers */}
-              <div className="pt-3 border-t border-slate-200 dark:border-emerald-400/15">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                  Enrolled Student Accounts
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {studentAccounts.slice(0, 4).map((acc) => (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => {
-                        onLoginSuccess(acc);
-                        onClose();
-                      }}
-                      className="btn-3d-tactile px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-100 truncate">
-                          {acc.fullName}
-                        </p>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                          {acc.region.label}
-                        </p>
-                      </div>
-                      <span className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300 shrink-0">
-                        Enrolled
-                      </span>
-                    </button>
-                  ))}
+              {studentAccounts.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 dark:border-emerald-400/15">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                    Classroom Student Profiles
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {studentAccounts.slice(0, 6).map((acc) => (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => {
+                          onLoginSuccess(acc);
+                          onClose();
+                        }}
+                        className="btn-3d-tactile px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-emerald-950 dark:text-emerald-100 truncate">
+                            {acc.fullName}
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {acc.region.label}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300 shrink-0">
+                          {acc.accessTier === 'free-preview' ? 'Preview' : 'Enrolled'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </form>
+              )}
+            </div>
           )}
         </div>
       </div>

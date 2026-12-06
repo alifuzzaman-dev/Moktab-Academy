@@ -8,6 +8,8 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
+import { createPaymentRequestDoc } from '../lib/classroomSync';
+import { auth, signInWithGooglePopup } from '../lib/firebase';
 import {
   CourseConfig,
   PaymentEnrollmentRequest,
@@ -154,61 +156,66 @@ export const StudentPaymentPopup: React.FC<StudentPaymentPopupProps> = ({
 
     setSubmitting(true);
     try {
-      const currency = activeMethod?.currency ?? 'BDT';
-      const fallbackEmail =
-        studentEmail ||
-        `${student.name.toLowerCase().replace(/[^a-z0-9]/g, '')}@moktabacademy.org`;
-
-      const res = await fetch('/api/payments/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: student.fullName,
-          email: fallbackEmail,
-          region: {
-            label: regionLabel || student.location,
-            lat: 23.8103,
-            lng: 90.4125,
-          },
-          paymentMethod: activeMethod?.id ?? 'bkash',
-          senderAccount: senderAccount.trim(),
-          transactionId: transactionId.trim(),
-          currency,
-          targetAyahStart: student.targetAyahStart,
-          targetAyahEnd: student.targetAyahEnd,
-          joinQueueImmediately: false,
-          paymentType: 'renewal',
-          studentId: student.id,
-        }),
-      });
-
-      const data = (await res.json()) as {
-        enrollment?: PaymentEnrollmentRequest;
-        enrolledImmediately?: boolean;
-        error?: string;
-      };
-
-      if (!res.ok || !data.enrollment) {
-        setErrorMsg(data.error || 'Unable to submit monthly renewal payment.');
+      let currentFirebaseUser = auth.currentUser;
+      if (!currentFirebaseUser) {
+        currentFirebaseUser = await signInWithGooglePopup();
+      }
+      if (!currentFirebaseUser) {
+        setErrorMsg('Please sign in with Google to submit your renewal payment.');
         setSubmitting(false);
         return;
       }
 
-      onRenewalSubmitted(
-        student.id,
-        data.enrollment,
-        Boolean(data.enrolledImmediately)
-      );
+      const currency = activeMethod?.currency ?? 'BDT';
+      const amount =
+        currency === 'USD' ? courseConfig.priceUsd : courseConfig.priceBdt;
+      const fallbackEmail =
+        currentFirebaseUser.email ||
+        studentEmail ||
+        `${student.name.toLowerCase().replace(/[^a-z0-9]/g, '')}@moktabacademy.org`;
+
+      const record: PaymentEnrollmentRequest = {
+        id: `pay-${Date.now()}`,
+        fullName: student.fullName,
+        email: fallbackEmail,
+        region: {
+          label: regionLabel || student.location,
+          lat: 23.8103,
+          lng: 90.4125,
+        },
+        paymentMethod: activeMethod?.id ?? 'bkash',
+        senderAccount: senderAccount.trim() || 'Renewal',
+        transactionId: transactionId.trim().toUpperCase() || 'RENEW',
+        amount,
+        currency,
+        targetAyahStart: student.targetAyahStart,
+        targetAyahEnd: student.targetAyahEnd,
+        joinQueueImmediately: false,
+        status: 'pending',
+        submittedAt: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        paymentType: 'renewal',
+        studentId: student.id,
+      };
+
+      await createPaymentRequestDoc(record, currentFirebaseUser.uid);
+
+      onRenewalSubmitted(student.id, record, false);
       setSenderAccount('');
       setTransactionId('');
-
-      if (data.enrolledImmediately) {
-        onClose();
-      } else {
-        setSubmittedReceipt(data.enrollment);
-      }
-    } catch {
-      setErrorMsg('Connection error while submitting renewal payment.');
+      setSubmittedReceipt(record);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit monthly renewal payment.';
+      setErrorMsg(
+        msg.includes('{')
+          ? 'Permission check failed. Make sure you are signed in with a verified Google account.'
+          : msg
+      );
     } finally {
       setSubmitting(false);
     }
@@ -314,7 +321,7 @@ export const StudentPaymentPopup: React.FC<StudentPaymentPopupProps> = ({
             <div className="rounded-xl p-5 bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-500/40 text-center flex flex-col items-center gap-2.5">
               <CheckCircle2 className="w-8 h-8 text-emerald-700 dark:text-emerald-400" />
               <h3 className="text-sm font-bold text-emerald-950 dark:text-emerald-100">
-                Renewal Payment Sent for Admin Verification
+                Renewal Payment Saved for Admin Verification
               </h3>
               <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 TrxID{' '}
@@ -325,7 +332,7 @@ export const StudentPaymentPopup: React.FC<StudentPaymentPopupProps> = ({
                 <strong className="uppercase">
                   {submittedReceipt.paymentMethod}
                 </strong>{' '}
-                has been submitted. Once Ustad/Admin approves it, your next 30-day cycle begins immediately.
+                has been saved to the cloud database. Once Ustad/Admin approves it, your next 30-day cycle updates live across devices.
               </p>
               <button
                 type="button"

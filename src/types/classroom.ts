@@ -31,6 +31,7 @@ export interface SurahData {
 
 export interface StudentParticipant {
   id: string;
+  ownerUid?: string;
   name: string;
   fullName: string;
   avatarUrl?: string;
@@ -116,6 +117,7 @@ export interface ClassroomSettings {
 
 export interface StudentTilawatGoal {
   studentId: string;
+  ownerUid?: string;
   dailyTarget: number;
   memorizedCount: number;
   reviewedCount: number;

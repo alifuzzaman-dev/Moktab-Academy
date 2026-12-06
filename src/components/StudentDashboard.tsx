@@ -51,6 +51,7 @@ import {
   getVideoAudienceLabel,
   isVideoVisibleToStudent,
 } from '../utils/videoAccess';
+import { compressAvatarDataUrl } from '../lib/firebase';
 import { DailyTilawatGoals } from './DailyTilawatGoals';
 import { StudentPaymentPopup } from './StudentPaymentPopup';
 
@@ -198,9 +199,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        setProfileAvatarDraft(reader.result);
+        const compact = await compressAvatarDataUrl(reader.result);
+        setProfileAvatarDraft(compact || reader.result);
         setProfileError(null);
       }
     };

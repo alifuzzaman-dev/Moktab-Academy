@@ -1,0 +1,814 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized Ustad or platform administrator UID allowlist entry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "ClassroomLiveState": {
+      "title": "ClassroomLiveState",
+      "description": "Shared real-time classroom state including active Surah, Ayah, live queue order, Ustad presentation status, and classroom governance.",
+      "type": "object",
+      "properties": {
+        "selectedSurahId": {
+          "type": "integer"
+        },
+        "activeAyah": {
+          "type": "integer"
+        },
+        "queueIds": {
+          "type": "array"
+        },
+        "announcement": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "queueLocked": {
+          "type": "boolean"
+        },
+        "autoMuteStudents": {
+          "type": "boolean"
+        },
+        "allowStudentCameras": {
+          "type": "boolean"
+        },
+        "studentQuranLocked": {
+          "type": "boolean"
+        },
+        "quranViewMode": {
+          "type": "string",
+          "enum": ["whole-surah", "single-ayah"]
+        },
+        "hideTranslationForMemorization": {
+          "type": "boolean"
+        },
+        "ustadName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ustadTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ustadAvatarUrl": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "ustadVideoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ustadIsMuted": {
+          "type": "boolean"
+        },
+        "ustadIsCameraOn": {
+          "type": "boolean"
+        },
+        "ustadIsSpeaking": {
+          "type": "boolean"
+        },
+        "courseTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "liveStampCounts": {
+          "type": "object"
+        },
+        "latestFeedback": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "selectedSurahId",
+        "activeAyah",
+        "queueIds",
+        "announcement",
+        "queueLocked",
+        "autoMuteStudents",
+        "allowStudentCameras",
+        "studentQuranLocked",
+        "quranViewMode",
+        "hideTranslationForMemorization",
+        "ustadName",
+        "ustadTitle",
+        "ustadAvatarUrl",
+        "ustadVideoUrl",
+        "ustadIsMuted",
+        "ustadIsCameraOn",
+        "ustadIsSpeaking",
+        "courseTitle",
+        "liveStampCounts",
+        "updatedAt"
+      ]
+    },
+    "CourseConfigDoc": {
+      "title": "CourseConfigDoc",
+      "description": "Active course tuition fees, billing cycle, and payment wallet instructions.",
+      "type": "object",
+      "properties": {
+        "courseTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "priceBdt": {
+          "type": "integer"
+        },
+        "priceUsd": {
+          "type": "integer"
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["Monthly", "Full Course"]
+        },
+        "singlePaymentMethodOnly": {
+          "type": "boolean"
+        },
+        "primaryPaymentMethod": {
+          "type": "string",
+          "enum": ["bkash", "nagad", "rocket", "card"]
+        },
+        "requirePaymentToJoin": {
+          "type": "boolean"
+        },
+        "autoApproveVerifiedTrx": {
+          "type": "boolean"
+        },
+        "paymentMethods": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "courseTitle",
+        "priceBdt",
+        "priceUsd",
+        "billingCycle",
+        "singlePaymentMethodOnly",
+        "primaryPaymentMethod",
+        "requirePaymentToJoin",
+        "autoApproveVerifiedTrx",
+        "paymentMethods",
+        "updatedAt"
+      ]
+    },
+    "CourseCatalogDoc": {
+      "title": "CourseCatalogDoc",
+      "description": "Course entry displayed in the MoktabAcademy All Courses grid.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Tilawat", "Hifz", "Tajweed", "Qaida", "Maqam"]
+        },
+        "level": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "priceBdt": {
+          "type": "integer"
+        },
+        "priceUsd": {
+          "type": "integer"
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["Monthly", "Full Course"]
+        },
+        "featuredSurahId": {
+          "type": "integer"
+        },
+        "enrolledCount": {
+          "type": "integer"
+        },
+        "instructorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "subtitle",
+        "category",
+        "level",
+        "schedule",
+        "priceBdt",
+        "priceUsd",
+        "billingCycle",
+        "featuredSurahId",
+        "enrolledCount",
+        "instructorName",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublishedVideoDoc": {
+      "title": "PublishedVideoDoc",
+      "description": "Published or draft Ustad lesson video with audience targeting.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "surahName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ayahRange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "draft"]
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["recording", "upload"]
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "audienceType": {
+          "type": "string",
+          "enum": ["all", "paid-only", "selected-students", "free-preview"]
+        },
+        "targetStudentIds": {
+          "type": "array"
+        },
+        "allowFreePreview": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "surahName",
+        "ayahRange",
+        "duration",
+        "publishedAt",
+        "status",
+        "sourceType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentParticipantDoc": {
+      "title": "StudentParticipantDoc",
+      "description": "Public/classroom student roster profile without PII (no email, phone, or TrxID).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "avatarVariant": {
+          "type": "string",
+          "enum": ["bilal", "zainab"]
+        },
+        "isMuted": {
+          "type": "boolean"
+        },
+        "isCameraOn": {
+          "type": "boolean"
+        },
+        "signalStrength": {
+          "type": "integer"
+        },
+        "targetAyahStart": {
+          "type": "integer"
+        },
+        "targetAyahEnd": {
+          "type": "integer"
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "hasHandRaised": {
+          "type": "boolean"
+        },
+        "lastPaymentDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "paymentPlan": {
+          "type": "string",
+          "enum": ["Monthly", "Full Course"]
+        },
+        "paidMonths": {
+          "type": "array"
+        },
+        "accessTier": {
+          "type": "string",
+          "enum": ["paid", "free-preview"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["approved", "pending", "rejected"]
+        },
+        "isRosterMember": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "fullName",
+        "isMuted",
+        "isCameraOn",
+        "signalStrength",
+        "targetAyahStart",
+        "targetAyahEnd",
+        "location",
+        "hasHandRaised",
+        "isRosterMember",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentTilawatGoalDoc": {
+      "title": "StudentTilawatGoalDoc",
+      "description": "Daily Tilawat memorization and review counts per student.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dailyTarget": {
+          "type": "integer"
+        },
+        "memorizedCount": {
+          "type": "integer"
+        },
+        "reviewedCount": {
+          "type": "integer"
+        },
+        "loggedAyahNumbers": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "studentId",
+        "dailyTarget",
+        "memorizedCount",
+        "reviewedCount",
+        "loggedAyahNumbers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAccountDoc": {
+      "title": "UserAccountDoc",
+      "description": "Private authenticated user profile containing PII (email, region coordinates, account status).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "ustad"]
+        },
+        "region": {
+          "type": "object"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "paymentVerified": {
+          "type": "boolean"
+        },
+        "lastPaymentDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "accessTier": {
+          "type": "string",
+          "enum": ["paid", "free-preview"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["approved", "pending", "rejected"]
+        },
+        "registeredAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "role",
+        "region",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentRequestDoc": {
+      "title": "PaymentRequestDoc",
+      "description": "Student course enrollment or monthly renewal payment verification record (strictly owner + admin readable).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "region": {
+          "type": "object"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["bkash", "nagad", "rocket", "card"]
+        },
+        "senderAccount": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["BDT", "USD"]
+        },
+        "targetAyahStart": {
+          "type": "integer"
+        },
+        "targetAyahEnd": {
+          "type": "integer"
+        },
+        "joinQueueImmediately": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "submittedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "paymentType": {
+          "type": "string",
+          "enum": ["enrollment", "renewal"]
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "fullName",
+        "email",
+        "region",
+        "paymentMethod",
+        "senderAccount",
+        "transactionId",
+        "amount",
+        "currency",
+        "targetAyahStart",
+        "targetAyahEnd",
+        "joinQueueImmediately",
+        "status",
+        "submittedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompletedTurnDoc": {
+      "title": "CompletedTurnDoc",
+      "description": "Completed live classroom recitation turn log for student analytics.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "surahName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ayahRange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "completedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "stampsCount": {
+          "type": "integer"
+        },
+        "stamps": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "studentId",
+        "studentName",
+        "surahName",
+        "ayahRange",
+        "completedAt",
+        "stampsCount",
+        "createdAt"
+      ]
+    },
+    "MetaSeedDoc": {
+      "title": "MetaSeedDoc",
+      "description": "One-time initial database seed sentinel document.",
+      "type": "object",
+      "properties": {
+        "seeded": {
+          "type": "boolean"
+        },
+        "seededBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seededAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["seeded", "seededBy", "seededAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Trusted administrator allowlist documents."
+    },
+    "/classroom/{roomId}": {
+      "schema": { "$ref": "#/entities/ClassroomLiveState" },
+      "description": "Live classroom singleton document at /classroom/live."
+    },
+    "/courseConfig/{configId}": {
+      "schema": { "$ref": "#/entities/CourseConfigDoc" },
+      "description": "Active course tuition & payment settings at /courseConfig/default."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseCatalogDoc" },
+      "description": "MoktabAcademy course catalog items."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/PublishedVideoDoc" },
+      "description": "Ustad published and draft lesson video records."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentParticipantDoc" },
+      "description": "Classroom student participant roster (no PII)."
+    },
+    "/goals/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentTilawatGoalDoc" },
+      "description": "Student daily Tilawat and memorization goals."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccountDoc" },
+      "description": "Private authenticated user profiles containing PII."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRequestDoc" },
+      "description": "Private payment verification & enrollment requests."
+    },
+    "/completedTurns/{turnId}": {
+      "schema": { "$ref": "#/entities/CompletedTurnDoc" },
+      "description": "Completed classroom recitation turn history."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/MetaSeedDoc" },
+      "description": "Database initialization sentinel document."
+    }
+  }
+}

@@ -66,6 +66,7 @@ import {
   evaluateStudentPaymentStatus,
   getTodayIso,
 } from '../utils/paymentStatus';
+import { compressAvatarDataUrl } from '../lib/firebase';
 import { getVideoAudienceLabel } from '../utils/videoAccess';
 import { StudentProgressChart } from './StudentProgressChart';
 import { WorldCoverageMap } from './WorldCoverageMap';
@@ -161,6 +162,9 @@ interface AdminDashboardProps {
   onOpenLiveClassroom: () => void;
   onAdminLogout: () => void;
   isDarkMode?: boolean;
+  cloudSeeded?: boolean;
+  isSeedingCloud?: boolean;
+  onSeedDatabase?: () => Promise<void>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -215,6 +219,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenLiveClassroom,
   onAdminLogout,
   isDarkMode = false,
+  cloudSeeded = true,
+  isSeedingCloud = false,
+  onSeedDatabase,
 }) => {
   const [activeSection, setActiveSection] = useState<AdminSectionTab>('live');
   const [showGlobalMap, setShowGlobalMap] = useState<boolean>(false);
@@ -500,9 +507,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        onUpdateUstadProfile({ avatarUrl: reader.result });
+        const compact = await compressAvatarDataUrl(reader.result);
+        onUpdateUstadProfile({ avatarUrl: compact || reader.result });
         showFlash('Ustad profile photo updated across MoktabAcademy.');
       }
     };
@@ -520,9 +528,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        onUpdateStudentProfile(studentId, { avatarUrl: reader.result });
+        const compact = await compressAvatarDataUrl(reader.result);
+        onUpdateStudentProfile(studentId, { avatarUrl: compact || reader.result });
         showFlash('Student profile picture updated.');
       }
     };
@@ -754,6 +763,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
           </div>
         </div>
+
+        {!cloudSeeded && onSeedDatabase && (
+          <div className="mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-amber-100">
+              <strong className="font-bold">Cloud Database Ready:</strong> Push MoktabAcademy&rsquo;s starter courses, lesson videos, and student roster to Firestore so all devices sync live.
+            </div>
+            <button
+              type="button"
+              disabled={isSeedingCloud}
+              onClick={() => void onSeedDatabase()}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold shrink-0 disabled:opacity-50"
+            >
+              {isSeedingCloud ? 'Syncing to Cloud...' : 'Initialize Cloud Database'}
+            </button>
+          </div>
+        )}
 
         {statusNotice && (
           <div className="mt-3 px-3.5 py-2 rounded-xl bg-emerald-800/80 border border-emerald-400/40 text-xs font-semibold text-amber-200 flex items-center gap-2">
